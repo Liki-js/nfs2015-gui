@@ -1,0 +1,812 @@
+#include "host.hpp"
+
+#include "gui/geometry.hpp"
+
+#include <imgui_internal.h>
+#include <windowsx.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <format>
+#include <fstream>
+#include <map>
+#include <limits>
+#include <stdexcept>
+#include <string_view>
+#include <utility>
+
+namespace nfs::host {
+namespace {
+
+constexpr float step = 1.0f / 60.0f;
+constexpr float scene_time = 5.0f;
+
+void require(bool passed, std::string_view check) {
+    if (!passed) throw std::runtime_error(std::string(check));
+}
+
+struct Bounds {
+    ImVec2 min, max;
+};
+
+class Driver {
+public:
+    explicit Driver(Host& host) : host_(host) {
+        host_.ui().watch({this, observe});
+        SendMessageW(host_.window(), WM_SETFOCUS, 0, 0);
+    }
+    ~Driver() { host_.ui().watch({}); }
+
+    void frames(int amount = 1, bool effects = true) {
+        for (int frame = 0; frame < amount; ++frame) {
+            bounds_.clear();
+            host_.frame(scene_time, step, effects);
+        }
+    }
+    [[nodiscard]] Bounds bounds(std::string_view item) const {
+        const auto found = bounds_.find(item);
+        if (found == bounds_.end()) throw std::runtime_error(std::format("Expected visible control: {}", item));
+        return found->second;
+    }
+    [[nodiscard]] bool visible(std::string_view item) const { return bounds_.contains(item); }
+
+    void move(float x, float y, WPARAM flags = 0) const {
+        SendMessageW(host_.window(), WM_MOUSEMOVE, flags, at(x, y));
+    }
+    void down(float x, float y) const { SendMessageW(host_.window(), WM_LBUTTONDOWN, MK_LBUTTON, at(x, y)); }
+    void up(float x, float y) const { SendMessageW(host_.window(), WM_LBUTTONUP, 0, at(x, y)); }
+    void click(float x, float y) {
+        move(x, y);
+        frames();
+        down(x, y);
+        frames();
+        up(x, y);
+        frames(3);
+    }
+    void click(std::string_view item, float portion = 0.5f) {
+        const auto region = bounds(item);
+        click(std::lerp(region.min.x, region.max.x, portion), (region.min.y + region.max.y) * 0.5f);
+    }
+    void key(WPARAM vk) {
+        const LPARAM scan = static_cast<LPARAM>(MapVirtualKeyW(static_cast<UINT>(vk), MAPVK_VK_TO_VSC)) << 16;
+        SendMessageW(host_.window(), WM_KEYDOWN, vk, 1 | scan);
+        frames();
+        SendMessageW(host_.window(), WM_KEYUP, vk, 1 | scan | (1LL << 30) | (1LL << 31));
+        frames(3);
+    }
+    void wheel(float x, float y, short amount) {
+        move(x, y);
+        frames();
+        POINT screen{static_cast<LONG>(x), static_cast<LONG>(y)};
+        ClientToScreen(host_.window(), &screen);
+        SendMessageW(host_.window(), WM_MOUSEWHEEL, MAKEWPARAM(0, amount), at(static_cast<float>(screen.x),
+                                                                             static_cast<float>(screen.y)));
+        frames(5);
+    }
+    void type(std::wstring_view text) {
+        for (const auto character : text) SendMessageW(host_.window(), WM_CHAR, character, 1);
+        frames(3);
+    }
+    void paste_shortcut() {
+        auto& io = ImGui::GetIO();
+        io.AddKeyEvent(ImGuiMod_Ctrl, true);
+        io.AddKeyEvent(ImGuiKey_V, true);
+        frames(2);
+        io.AddKeyEvent(ImGuiKey_V, false);
+        io.AddKeyEvent(ImGuiMod_Ctrl, false);
+        frames(2);
+    }
+    void dpi(unsigned value) {
+        RECT retained{};
+        GetWindowRect(host_.window(), &retained);
+        SendMessageW(host_.window(), WM_DPICHANGED, MAKEWPARAM(value, value), reinterpret_cast<LPARAM>(&retained));
+        frames(3);
+    }
+    [[nodiscard]] bool popup() const { return !GImGui->OpenPopupStack.empty(); }
+
+private:
+    static LPARAM at(float x, float y) {
+        return MAKELPARAM(static_cast<short>(x), static_cast<short>(y));
+    }
+    static void observe(void* user, const char* label, ImVec2 min, ImVec2 max) {
+        auto& self = *static_cast<Driver*>(user);
+        self.bounds_.insert_or_assign(label, Bounds{min, max});
+    }
+    Host& host_;
+    std::map<std::string_view, Bounds, std::less<>> bounds_;
+};
+
+class ClipboardFixture {
+public:
+    ClipboardFixture() : platform_(ImGui::GetPlatformIO()), get_(platform_.Platform_GetClipboardTextFn),
+        set_(platform_.Platform_SetClipboardTextFn), data_(platform_.Platform_ClipboardUserData) {
+        platform_.Platform_ClipboardUserData = &text;
+        platform_.Platform_GetClipboardTextFn = [](ImGuiContext* context) -> const char* {
+            return static_cast<std::string*>(context->PlatformIO.Platform_ClipboardUserData)->c_str();
+        };
+        platform_.Platform_SetClipboardTextFn = [](ImGuiContext* context, const char* content) {
+            *static_cast<std::string*>(context->PlatformIO.Platform_ClipboardUserData) = content;
+        };
+    }
+    ~ClipboardFixture() {
+        platform_.Platform_GetClipboardTextFn = get_;
+        platform_.Platform_SetClipboardTextFn = set_;
+        platform_.Platform_ClipboardUserData = data_;
+    }
+    std::string text;
+
+private:
+    ImGuiPlatformIO& platform_;
+    const char* (*get_)(ImGuiContext*);
+    void (*set_)(ImGuiContext*, const char*);
+    void* data_;
+};
+
+double texture_detail(const Pixels& pixels, ImVec4 panel) {
+    const unsigned x0 = static_cast<unsigned>(panel.x) + 12, y0 = static_cast<unsigned>(panel.y) + 120;
+    const unsigned x1 = static_cast<unsigned>(panel.x) + 133, y1 = static_cast<unsigned>(panel.y) + 291;
+    double total = 0;
+    for (unsigned y = y0; y < y1; ++y) {
+        for (unsigned x = x0; x < x1; ++x) {
+            const auto index = (static_cast<std::size_t>(y) * pixels.width + x) * 4;
+            for (unsigned channel = 0; channel < 3; ++channel) {
+                const int pixel = pixels.rgba[index + channel];
+                total += std::abs(pixel - pixels.rgba[index + channel + 4]);
+                total += std::abs(pixel - pixels.rgba[index + channel + pixels.width * 4]);
+            }
+        }
+    }
+    return total;
+}
+
+bool same_outside(const Pixels& first, const Pixels& second, ImVec4 panel) {
+    const auto unchanged = [&](std::size_t from, std::size_t to) {
+        return std::equal(first.rgba.data() + from, first.rgba.data() + to, second.rgba.data() + from);
+    };
+    if (first.width != second.width || first.height != second.height) return false;
+    const auto left = static_cast<unsigned>(std::max(0.0f, panel.x - 2.0f));
+    const auto right = static_cast<unsigned>(std::min(static_cast<float>(first.width), panel.z + 2.0f));
+    for (unsigned y = 0; y < first.height; ++y) {
+        const std::size_t start = static_cast<std::size_t>(y) * first.width * 4;
+        const std::size_t end = start + first.width * 4;
+        if (static_cast<float>(y) < panel.y - 2 || static_cast<float>(y) > panel.w + 2) {
+            if (!unchanged(start, end)) return false;
+        } else if (!unchanged(start, start + left * 4) || !unchanged(start + right * 4, end)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+struct RailPixels {
+    int left{}, right{};
+    float thumb{};
+};
+
+RailPixels find_rail(const Pixels& pixels, Bounds item) {
+    constexpr int none = (std::numeric_limits<int>::max)();
+    const auto row = static_cast<unsigned>((item.min.y + item.max.y) * 0.5f);
+    int left = none, right = -1, thumb_min = none, thumb_max = -1;
+    for (int x = static_cast<int>(item.min.x); x < static_cast<int>(item.max.x); ++x) {
+        const auto offset = (static_cast<std::size_t>(row) * pixels.width + static_cast<unsigned>(x)) * 4;
+        const auto* rgb = pixels.rgba.data() + offset;
+        if ((rgb[0] == 52 && rgb[1] == 59 && rgb[2] == 75) ||
+            (rgb[0] >= 245 && rgb[1] >= 150 && rgb[1] <= 179 && rgb[2] >= 92 && rgb[2] <= 122)) {
+            left = std::min(left, x);
+            right = std::max(right, x);
+        }
+        if (rgb[0] >= 234 && rgb[1] >= 234 && rgb[2] >= 227) {
+            thumb_min = std::min(thumb_min, x);
+            thumb_max = std::max(thumb_max, x);
+        }
+    }
+    require(thumb_min != none && right >= 0,
+            std::format("Could not locate the painted rail and thumb at y={} (rail end {}, thumb end {})", row, right, thumb_max));
+    return {std::min(left, thumb_min), std::max(right, thumb_max),
+            static_cast<float>(thumb_min + thumb_max) * 0.5f + 0.5f};
+}
+
+void exercise_slider_geometry(Host& host, Driver& driver, const std::filesystem::path& evidence, std::ostream& report) {
+    auto& ui = host.ui();
+    const auto& preview = ui.preview();
+    const auto float_box = driver.bounds("Test float slider"), int_box = driver.bounds("Test integer slider");
+    const auto initial = host.renderer().capture();
+    const auto float_rail = find_rail(initial, float_box), int_rail = find_rail(initial, int_box);
+    require(float_rail.left == int_rail.left && float_rail.right == int_rail.right &&
+            float_rail.right - float_rail.left > 400, "Float and integer tracks disagree in the rendered pixels");
+    const auto rail = gui::slider_rail(float_box.min.x, float_box.max.x, 7.0f);
+    for (const float fraction : {0.0f, 0.25f, 0.5f, 0.75f, 1.0f}) {
+        const float position = rail.at(fraction);
+        driver.click(position + (fraction == 1.0f ? 1.0f : 0.0f), (float_box.min.y + float_box.max.y) * 0.5f);
+        driver.click(position + (fraction == 1.0f ? 1.0f : 0.0f), (int_box.min.y + int_box.max.y) * 0.5f);
+        driver.move(15, 15);
+        driver.frames(16);
+        const auto frame = host.renderer().capture();
+        require(std::abs(preview.test_float - 100.0f * fraction) < 0.3f &&
+                preview.test_integer == static_cast<int>(fraction * 12) &&
+                std::abs(find_rail(frame, float_box).thumb - position) < 1.7f &&
+                std::abs(find_rail(frame, int_box).thumb - position) < 1.7f,
+                std::format("Incorrect slider value or rendered marker at fraction {}", fraction));
+    }
+    const float y = (float_box.min.y + float_box.max.y) * 0.5f;
+    driver.move(rail.at(0.23), y);
+    driver.frames();
+    driver.down(rail.at(0.23), y);
+    driver.frames();
+    driver.up(rail.at(0.81), y);
+    driver.frames();
+    require(std::abs(preview.test_float - 81.0f) < 0.4f &&
+            std::abs(find_rail(host.renderer().capture(), float_box).thumb - rail.at(0.81)) < 2.5f,
+            "The slider missed the final release sample or lagged behind it");
+
+    const auto settings_file = evidence / "settings-fixture.ini";
+    const auto saved = ui.settings();
+    auto fixture = saved;
+    fixture.blur = 100;
+    fixture.opacity = 74;
+    fixture.menu_key = VK_F9;
+    require(save_settings(settings_file, fixture), "Could not write the native reload fixture");
+    const auto loaded = load_settings(settings_file);
+    require(loaded.status == SettingsStatus::loaded, "Could not read the native reload fixture");
+    ui.settings() = loaded.settings;
+    driver.frames(28);
+    const auto blur = driver.bounds("Background blur");
+    require(std::abs(find_rail(host.renderer().capture(), blur).thumb - gui::slider_rail(blur.min.x, blur.max.x, 7).last) < 1.7f,
+            "Reloaded 100% blur did not reach the painted rail end");
+    driver.key(VK_INSERT);
+    require(ui.visible(), "Old hotkey remained active after loading settings");
+    driver.key(VK_F9);
+    require(!ui.visible(), "Configured F9 could not close the menu");
+    driver.key(VK_F9);
+    ui.settings() = saved;
+    driver.frames(24);
+    report << std::format("PASS Painted float/int tracks share [{}, {}] px; endpoints, quartiles, release-only drag, reload to 100% and configured F9.\n",
+                          float_rail.left, float_rail.right);
+}
+
+void exercise_blur(Host& host, Driver& driver, const std::filesystem::path& evidence, std::ostream& report) {
+    auto& settings = host.ui().settings();
+    const float opacity = settings.opacity, amount = settings.blur;
+    settings.opacity = 55;
+    settings.blur = 0;
+    driver.frames(28, false);
+    const auto raw = host.renderer().capture();
+    const auto panel = host.ui().panel_rect();
+    settings.blur = 100;
+    driver.frames(28, false);
+    const auto filtered = host.renderer().capture();
+    const double before = texture_detail(raw, panel), after = texture_detail(filtered, panel);
+    require(before > 1000 && after / before < 0.75, "Blur did not remove independent high-frequency detail");
+    require(same_outside(raw, filtered, panel), "Blur changed pixels outside the panel");
+    raw.save(evidence / "blur-off.png");
+    filtered.save(evidence / "blur-on.png");
+    require(host.renderer().verify_context_restore(host.ui()), "The frame GUI altered the caller's D3D11 pipeline state");
+    report << std::format("PASS Gaussian blur reduced measured backdrop detail to {:.1f}%; external pixels unchanged; "
+                          "DX11 viewport, topology, RTV, SRV, compute shader and predication preserved.\n",
+                          after / before * 100);
+    host.set_scene(TestScene::contrast);
+    struct Case { float blur, opacity; const char* filename; };
+    constexpr Case cases[]{{0, 55, "contrast-blur-00.png"}, {30, 55, "contrast-blur-30.png"},
+                           {60, 55, "contrast-blur-60.png"}, {100, 55, "contrast-blur-100.png"},
+                           {60, 83, "contrast-opacity-83.png"}};
+    Pixels reference;
+    double previous_detail = std::numeric_limits<double>::max();
+    unsigned foreground_count = 0;
+    for (const auto& test : cases) {
+        settings.blur = test.blur;
+        settings.opacity = test.opacity;
+        driver.frames(28, false);
+        const auto pixels = host.renderer().capture();
+        const auto detail = texture_detail(pixels, panel);
+        if (test.blur == 0) reference = pixels;
+        require(same_outside(reference, pixels, panel), "Contrast matrix changed scene pixels outside the window");
+        if (test.opacity == 55) {
+            require(detail < previous_detail, "Increasing Gaussian strength did not monotonically remove contrast detail");
+            previous_detail = detail;
+        }
+        if (test.blur == 100) {
+            const unsigned x0 = static_cast<unsigned>(panel.x) + 167, y0 = static_cast<unsigned>(panel.y) + 57;
+            for (unsigned y = y0; y < y0 + 26; ++y) {
+                for (unsigned x = x0; x < x0 + 110; ++x) {
+                    const auto at = (static_cast<std::size_t>(y) * pixels.width + x) * 4;
+                    if (reference.rgba[at] >= 240 && reference.rgba[at + 1] >= 240 &&
+                        reference.rgba[at + 2] >= 235 &&
+                        std::equal(reference.rgba.data() + at, reference.rgba.data() + at + 3, pixels.rgba.data() + at)) {
+                        ++foreground_count;
+                    }
+                }
+            }
+        }
+        pixels.save(evidence / test.filename);
+        report << std::format("  Contrast matrix: blur {:.0f}%, opacity {:.0f}%, edge energy {:.0f}\n", test.blur, test.opacity, detail);
+    }
+    require(foreground_count > 40, "Blur affected opaque foreground title pixels");
+    host.frame(scene_time + 2.5f, step, false);
+    require(!same_outside(reference, host.renderer().capture(), panel), "The contrast scene's moving edge did not move");
+    host.set_scene(TestScene::night);
+    report << std::format("PASS Contrast reference and five combinations. {} opaque text pixels matched after maximum blur.\n",
+                          foreground_count);
+    settings.opacity = opacity;
+    settings.blur = amount;
+    driver.frames(2);
+}
+
+void exercise_widgets(Host& host, Driver& driver, const std::filesystem::path& evidence, std::ostream& report) {
+    using namespace std::string_view_literals;
+    auto& ui = host.ui();
+    const auto& preview = ui.preview();
+    require(driver.visible("Main") && driver.visible("General"), "Two-level navigation is unavailable");
+    driver.click("Main");
+    driver.click("General");
+    driver.click("Test checkbox", 0.43f);
+    require(!preview.checkbox, "Clicking a checkbox's row did not toggle it");
+    driver.click("Test checkbox");
+    require(preview.checkbox, "Checkbox could not toggle back");
+    const auto checkbox = driver.bounds("Test checkbox");
+    const float checkbox_y = (checkbox.min.y + checkbox.max.y) * 0.5f;
+    driver.move(checkbox.min.x + 60, checkbox_y);
+    driver.frames();
+    driver.down(checkbox.min.x + 60, checkbox_y);
+    driver.frames();
+    driver.up(30, 30);
+    driver.frames(3);
+    require(preview.checkbox, "Checkbox acted on the press position when release occurred outside");
+    driver.move(checkbox.min.x + 60, checkbox_y);
+    driver.frames();
+    driver.down(checkbox.min.x + 60, checkbox_y);
+    driver.frames();
+    if (GetCapture() == host.window()) ReleaseCapture();
+    else SendMessageW(host.window(), WM_CAPTURECHANGED, 0, 0);
+    driver.frames(3);
+    require(!ImGui::GetIO().MouseDown[0] && ImGui::GetActiveID() == 0 && preview.checkbox,
+            "External capture loss left a pressed control");
+    driver.click("Test float slider", 0.003f);
+    require(preview.test_float == 0.0f, "Float slider did not clamp to its lower endpoint");
+    driver.click("Test float slider", 0.997f);
+    require(preview.test_float == 100.0f, "Float slider did not clamp to its upper endpoint");
+    driver.click("Test float slider", 0.63f);
+    require(preview.test_float > 61.0f && preview.test_float < 65.0f, "Float slider pointer and value diverged");
+    driver.click("Test integer slider", 0.997f);
+    require(preview.test_integer == 12, "Integer slider did not reach its upper endpoint");
+    driver.click("Test integer slider", 0.27f);
+    require(preview.test_integer == 3, std::format("Integer slider did not snap to the third step (got {})",
+                                                  preview.test_integer));
+    driver.click("Test button");
+    require(preview.actions == 1, "Button press did not update its local state");
+
+    driver.click("Test combo box");
+    driver.frames(12);
+    require(driver.popup() && driver.visible("Option 4"), "Combo options did not become available");
+    host.renderer().capture().save(evidence / "combo.png");
+    driver.click("Test checkbox");
+    require(!driver.popup() && preview.checkbox, "Closing the combo leaked the outside click to an underlying checkbox");
+    driver.click("Test combo box");
+    driver.frames(12);
+    driver.click("Option 3");
+    require(!driver.popup() && preview.selection == 2 && preview.actions == 1,
+            "Pointer selection failed or activated a control beneath the combo");
+    driver.click("Test combo box");
+    driver.frames(12);
+    driver.key(VK_ESCAPE);
+    require(!driver.popup() && preview.selection == 2, "Escape did not dismiss the combo safely");
+    driver.click("Test combo box");
+    driver.frames(12);
+    driver.key(VK_DOWN);
+    driver.key(VK_RETURN);
+    require(!driver.popup() && preview.selection == 3, "Keyboard navigation did not select the adjacent option");
+
+    ClipboardFixture clipboard;
+    const auto initial = argb(preview.color.base);
+    const auto initial_accent = argb(ui.settings().accent.base);
+    driver.click("Edit test color");
+    driver.frames(16);
+    require(driver.popup() && driver.visible("Hexadecimal color"), "Color popup did not expose the HEX editor");
+    host.renderer().capture().save(evidence / "color-picker.png");
+    driver.click("Hexadecimal color");
+    driver.type(L"E62241");
+    driver.type(L"0");
+    driver.click("Test checkbox");
+    require(!driver.popup() && argb(preview.color.base) == initial && preview.checkbox,
+            "A malformed seven-digit draft committed its prefix or leaked the dismissal click");
+    driver.click("Edit test color");
+    driver.frames(16);
+    driver.click("Hexadecimal color");
+    clipboard.text = "zz#12A4BC9Dxx";
+    driver.paste_shortcut();
+    require(argb(preview.color.base) == initial, "Keyboard paste sanitized invalid HEX into a different color");
+    clipboard.text = "#12A4BC9D";
+    driver.paste_shortcut();
+    require(argb(preview.color.base) == 0x9D12A4BCu, "Keyboard paste did not retain all valid RGBA components");
+    driver.click("Restore previous color");
+    driver.click("Hexadecimal color");
+    driver.type(L"E6224180");
+    require(argb(preview.color.base) == 0x80E62241u, "Typing HEX did not update RGBA with the entered alpha");
+    driver.click("Copy");
+    require(clipboard.text == "#E6224180", "Copy lost RGBA channel order");
+    clipboard.text = "#A0816F44";
+    driver.click("Paste");
+    require(argb(preview.color.base) == 0x44A0816Fu, "Clipboard paste did not commit the expected color");
+    clipboard.text = "broken";
+    driver.click("Paste");
+    require(argb(preview.color.base) == 0x44A0816Fu, "Malformed clipboard text changed the color");
+    driver.click("RGB");
+    require(driver.visible("Numeric color channels"), "RGB numeric editor did not appear");
+    driver.click("Numeric color channels", 0.12f);
+    driver.click("Numeric color channels", 0.12f);
+    require(GImGui->TempInputId != 0 && ImGui::GetActiveID() == GImGui->TempInputId,
+            "Could not activate text entry for the red channel");
+    driver.type(L"2");
+    driver.key(VK_RETURN);
+    require(preview.color.base.r == 1.0f, "Numeric RGB input escaped the supported SDR range");
+    clipboard.text = "#808080FF";
+    driver.click("Paste");
+    driver.click("HSV");
+    require(driver.visible("Numeric color channels"), "HSV numeric editor did not appear");
+    driver.click("Numeric color channels", 0.12f);
+    driver.click("Numeric color channels", 0.12f);
+    require(GImGui->TempInputId != 0 && ImGui::GetActiveID() == GImGui->TempInputId,
+            "Could not activate text entry for hue");
+    driver.type(L"0.6");
+    driver.key(VK_RETURN);
+    driver.click("Color field", 0.42f);
+    require(preview.color.base.b > preview.color.base.g && preview.color.base.g > preview.color.base.r,
+            "The saturation/value picker lost explicitly entered hue on a gray color");
+    driver.click("Restore previous color");
+    require(argb(preview.color.base) == initial, "Previous-color control did not restore the original color");
+    driver.click("Animate this color", 0.30f);
+    require(preview.color.animated && !ui.settings().accent.animated, "Per-color animation changed the global accent setting");
+    driver.click(14, 18);
+    require(!driver.popup(), "Outside click did not dismiss the color picker");
+    require(argb(ui.settings().accent.base) == initial_accent, "Test color edited the separate accent value");
+    driver.click("Animated RGB");
+    const auto hue = argb(ui.accent());
+    driver.frames(24);
+    require(ui.settings().accent.animated && argb(ui.accent()) != hue && driver.visible("RGB speed"),
+            "Global accent did not animate or expose its independent speed");
+    host.renderer().capture().save(evidence / "animated-rgb.png");
+    driver.click("Animated RGB");
+    driver.frames();
+    require(!ui.settings().accent.animated && argb(ui.accent()) == initial_accent, "Disabling RGB did not restore static accent");
+    for (const auto label : {"Background blur"sv, "Menu opacity"sv, "Animation speed"sv, "Interface scale"sv}) {
+        require(driver.visible(label), std::format("Missing live appearance control: {}", label));
+    }
+    const auto appearance = ui.settings();
+    const float initial_width = ui.panel_rect().z - ui.panel_rect().x;
+    driver.click("Background blur", 0.41f);
+    driver.click("Menu opacity", 0.48f);
+    driver.click("Animation speed", 0.75f);
+    const auto scale = driver.bounds("Interface scale");
+    const float scale_x = std::lerp(scale.min.x, scale.max.x, 0.68f);
+    const float scale_y = (scale.min.y + scale.max.y) * 0.5f;
+    driver.move(scale_x, scale_y);
+    driver.frames();
+    driver.down(scale_x, scale_y);
+    driver.frames(5);
+    require(ui.settings().scale == appearance.scale && ui.panel_rect().z - ui.panel_rect().x == initial_width,
+            "The scale slider moved its own track while held");
+    driver.up(scale_x, scale_y);
+    driver.frames(4);
+    require(ui.settings().blur > 38 && ui.settings().blur < 44 &&
+            ui.settings().opacity > 74 && ui.settings().opacity < 79 && ui.settings().animation_speed > 1.5f &&
+            ui.settings().scale > 1.25f && ui.panel_rect().z - ui.panel_rect().x > initial_width,
+            "Appearance controls did not update the settings and rendered layout");
+    ui.settings() = appearance;
+    driver.frames(5);
+    report << "PASS Main / General, checkbox, button, combo keyboard/Escape, popup click isolation, two independent colors, "
+              "HEX alpha, RGB/HSV, malformed drafts, whole-string shortcut/paste checks, restore, accent animation, "
+              "out-of-row release, numeric range and HSV gray-tone continuity.\n";
+}
+
+void exercise_theme(Host& host, Driver& driver, const std::filesystem::path& evidence, std::ostream& report) {
+    auto& ui = host.ui();
+    auto& settings = ui.settings();
+    const auto saved = settings.accent;
+    const auto initial_color = argb(ui.preview().color.base);
+    constexpr std::array<std::uint32_t, 7> accents{
+        0xFFFFA462, 0xFF48D7F0, 0xFFBC83F7, 0xFF79D996, 0xFFF56462, 0xFF689BFF, 0xFFF9F9FF
+    };
+    for (const auto packed : accents) {
+        settings.accent.base = from_argb(packed);
+        driver.move(10, 10);
+        driver.frames(8);
+        const auto panel = ui.panel_rect();
+        const auto pixels = host.renderer().capture();
+        const auto matches = [&](float x, float y) {
+            const auto index = (static_cast<std::size_t>(y) * pixels.width + static_cast<std::size_t>(x)) * 4;
+            return std::abs(static_cast<int>(pixels.rgba[index]) - static_cast<int>((packed >> 16u) & 255u)) <= 3 &&
+                   std::abs(static_cast<int>(pixels.rgba[index + 1]) - static_cast<int>((packed >> 8u) & 255u)) <= 3 &&
+                   std::abs(static_cast<int>(pixels.rgba[index + 2]) - static_cast<int>(packed & 255u)) <= 3;
+        };
+        require(matches(panel.x + 30, panel.y + 1) && matches((panel.x + panel.z) / 2, panel.y + 1) &&
+                matches(panel.z - 30, panel.y + 1),
+                std::format("Static accent 0x{:08X} is uneven or not propagated to the frame", packed));
+        const auto slider = driver.bounds("Test float slider");
+        require(matches(slider.min.x + 20, (slider.min.y + slider.max.y) / 2) &&
+                argb(ui.preview().color.base) == initial_color, "Global accent did not match the rail or overwrote a local color");
+        if (packed == accents[1]) pixels.save(evidence / "cyan-accent.png");
+    }
+    settings.accent = saved;
+    driver.move(15, 15);
+    driver.frames(16);
+    const auto button = driver.bounds("Test button");
+    driver.move((button.min.x + button.max.x) / 2, (button.min.y + button.max.y) / 2);
+    driver.frames(40);
+    require(ImGui::FindWindowByName("##Tooltip_00") && ImGui::FindWindowByName("##Tooltip_00")->Active,
+            "Test button tooltip failed to appear after the hover delay");
+    driver.move(15, 15);
+    driver.frames(12);
+    ClipboardFixture clipboard;
+    driver.click("Edit test color");
+    driver.frames(16);
+    if (ui.preview().color.animated) driver.click("Animate this color");
+    driver.key(VK_ESCAPE);
+    unsigned alpha = 0;
+    int checker[2]{};
+    for (const std::string_view hex : {"#3090E000", "#3090E080", "#3090E0FF"}) {
+        driver.click("Edit test color");
+        driver.frames(16);
+        clipboard.text = hex;
+        driver.click("Paste");
+        driver.key(VK_ESCAPE);
+        driver.move(15, 15);
+        driver.frames(12);
+        const auto box = driver.bounds("Edit test color");
+        const auto pixels = host.renderer().capture();
+        const auto red = [&](unsigned x) {
+            const auto offset = ((static_cast<std::size_t>(box.min.y) + 5) * pixels.width +
+                                  static_cast<std::size_t>(box.min.x) + x) * 4;
+            return static_cast<int>(pixels.rgba[offset]);
+        };
+        const int light = red(5), dark = red(16);
+        if (alpha == 0) {
+            require(light > dark + 15, "The transparent color did not expose the checkerboard");
+            checker[0] = light;
+            checker[1] = dark;
+        } else if (alpha == 1) {
+            require(std::abs(light * 2 - checker[0] - 48) <= 2 && std::abs(dark * 2 - checker[1] - 48) <= 2,
+                    "50% alpha did not blend the swatch with both checkerboard cells");
+        } else {
+            require(light == 48 && dark == 48, "Opaque color did not cover the checkerboard");
+        }
+        ++alpha;
+    }
+    driver.click("Edit test color");
+    driver.frames(16);
+    clipboard.text = hex_rgba(from_argb(initial_color));
+    driver.click("Paste");
+    driver.key(VK_ESCAPE);
+    report << "PASS Seven static accents are uniform across the top edge and match slider fill. "
+              "Local color remains independent, delayed tooltip appears; alpha 0, 0.5 and 1 blend correctly.\n";
+}
+
+void exercise_input_and_layout(Host& host, Driver& driver, const std::filesystem::path& evidence, std::ostream& report) {
+    auto& ui = host.ui();
+    const auto hwnd = host.window();
+    const auto grip = driver.bounds("Move menu");
+    const float from_x = (grip.min.x + grip.max.x) * 0.5f;
+    const float from_y = (grip.min.y + grip.max.y) * 0.5f;
+    const auto original_panel = ui.panel_rect();
+    driver.move(from_x, from_y);
+    driver.frames();
+    driver.down(from_x, from_y);
+    driver.frames();
+    driver.move(from_x + 102, from_y + 37, MK_LBUTTON);
+    driver.up(from_x + 102, from_y + 37);
+    driver.frames(3);
+    require(std::abs(ui.panel_rect().x - original_panel.x - 102) <= 1 &&
+            std::abs(ui.panel_rect().y - original_panel.y - 37) <= 1,
+            "Dragging lost its final position when move and release arrived together");
+    driver.key(VK_HOME);
+    driver.move(from_x, from_y);
+    driver.frames();
+    driver.down(from_x, from_y);
+    driver.frames(2);
+    driver.move(from_x + 900, from_y + 650, MK_LBUTTON);
+    driver.frames(2);
+    require(ui.settings().position_x == 1.0f && ui.settings().position_y == 1.0f,
+            "Dragging did not clamp the menu inside the work area");
+    SendMessageW(hwnd, WM_KILLFOCUS, 0, 0);
+    driver.frames();
+    require(GetCapture() != hwnd && !ImGui::GetIO().MouseDown[0] && ImGui::GetActiveID() == 0,
+            "Focus loss left captured mouse input or an active drag");
+    SendMessageW(hwnd, WM_SETFOCUS, 0, 0);
+    driver.key(VK_HOME);
+    require(ui.settings().position_x == 0.5f && ui.settings().position_y == 0.5f, "Home did not center the menu");
+
+    driver.click("Edit accent color");
+    driver.frames(12);
+    require(driver.popup(), "Accent popup did not open");
+    SendMessageW(hwnd, WM_KEYDOWN, VK_INSERT, 1);
+    driver.frames();
+    for (int repeat = 0; repeat < 20; ++repeat) SendMessageW(hwnd, WM_KEYDOWN, VK_INSERT, 1 | (1LL << 30));
+    driver.frames(13);
+    require(!ui.visible() && !ui.needs_blur() && !driver.popup() && GetCapture() != hwnd,
+            "Held Insert repeated, retained a popup/capture, or kept the GPU blur active");
+    SendMessageW(hwnd, WM_KEYUP, VK_INSERT, 1 | (1LL << 30) | (1LL << 31));
+    driver.key(VK_INSERT);
+    driver.frames(12);
+    require(ui.visible() && ui.visibility() == 1.0f, "Insert could not reopen menu after cancellation");
+
+    constexpr std::array<std::pair<unsigned, unsigned>, 4> sizes{{
+        {1280, 720}, {1920, 1080}, {2560, 1440}, {3840, 2160}
+    }};
+    for (const auto& [width, height] : sizes) {
+        host.set_client_size(width, height);
+        driver.frames(3);
+        const auto panel = ui.panel_rect();
+        require(host.renderer().width() == width && host.renderer().height() == height &&
+                panel.x >= 1 && panel.y >= 1 && panel.z < static_cast<float>(width) && panel.w < static_cast<float>(height),
+                std::format("GUI and swap chain did not fit {}x{} (actual {}x{})", width, height,
+                            host.renderer().width(), host.renderer().height()));
+    }
+    host.set_client_size(1280, 720);
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    require(GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor) != FALSE,
+            "Could not measure the host monitor bounds");
+    host.toggle_display_mode();
+    driver.frames(3);
+    require((GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION) == 0 &&
+            host.renderer().width() == static_cast<unsigned>(monitor.rcMonitor.right - monitor.rcMonitor.left) &&
+            host.renderer().height() == static_cast<unsigned>(monitor.rcMonitor.bottom - monitor.rcMonitor.top),
+            "Borderless mode did not apply");
+    host.toggle_display_mode();
+    driver.frames(3);
+    require((GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION) == WS_CAPTION &&
+            host.renderer().width() == 1280 && host.renderer().height() == 720,
+            "Windowed mode did not restore the previous client size");
+    host.set_client_size(1280, 720);
+    driver.dpi(144);
+    const auto panel = ui.panel_rect();
+    require(!driver.visible("Interface scale"), "High-DPI check expected lower settings to require scrolling");
+    driver.wheel(panel.z - 83, panel.w - 65, -WHEEL_DELTA * 5);
+    require(driver.visible("Interface scale"), "Wheel could not reach the bottom of high-DPI settings");
+    host.renderer().capture().save(evidence / "scroll-150pct.png");
+    driver.click("Edit accent color");
+    driver.frames(14);
+    require(driver.popup(), "Color popup did not open in constrained viewport after scrolling");
+    const auto* popup = GImGui->OpenPopupStack.back().Window;
+    require(popup && popup->Pos.x >= 0 && popup->Pos.y >= 0 &&
+            popup->Pos.x + popup->Size.x <= 1280 && popup->Pos.y + popup->Size.y <= 720,
+            "Color picker exceeded the constrained client view");
+    driver.key(VK_ESCAPE);
+    driver.dpi(192);
+    require(ui.panel_rect().w <= 720.0f && ui.panel_rect().z <= 1280.0f, "Panel clipped at 200% DPI");
+    driver.dpi(96);
+    host.set_client_size(1280, 485);
+    ui.settings().scale = 1.50f;
+    driver.frames(8);
+    const auto reduced = ui.panel_rect();
+    driver.wheel(reduced.x + 240, reduced.y + 145, WHEEL_DELTA * 10);
+    driver.click("Test combo box");
+    driver.frames(14);
+    require(driver.popup(), "Combo failed to open at constrained height");
+    const auto combo = driver.bounds("Test combo box");
+    driver.wheel(combo.min.x - 12, reduced.w - 64, -WHEEL_DELTA * 12);
+    require(!driver.visible("Test combo box") && !driver.popup() && driver.visible("Interface scale"),
+            "A clipped Combo retained its popup or blocked access to the bottom of the page");
+    host.renderer().capture().save(evidence / "limited-height.png");
+    ui.settings().scale = 1.0f;
+    SendMessageW(hwnd, WM_SIZE, SIZE_MINIMIZED, 0);
+    require(host.minimized(), "Win32 minimize notification was ignored");
+    driver.frames();
+    host.set_client_size(1279, 799);
+    require(!host.minimized(), "Window resize did not leave the minimized state");
+    host.set_client_size(1280, 800);
+    driver.frames(3);
+    const auto initial_panel = ui.panel_rect();
+    const auto test_color = driver.bounds("Edit test color");
+    for (const auto [x, y] : {std::pair{0.0f, 0.0f}, {1.0f, 0.0f}, {0.0f, 1.0f}, {1.0f, 1.0f}}) {
+        ui.settings().position_x = x;
+        ui.settings().position_y = y;
+        driver.frames(5);
+        require(driver.visible("Edit test color"), "Color picker anchor could not reach a corner");
+        driver.click("Edit test color");
+        driver.frames(12);
+        require(driver.popup(), "Color picker did not open at a viewport corner");
+        const auto* corner_popup = GImGui->OpenPopupStack.back().Window;
+        require(corner_popup && corner_popup->Pos.x >= 0 && corner_popup->Pos.y >= 0 &&
+                corner_popup->Pos.x + corner_popup->Size.x <= 1280 && corner_popup->Pos.y + corner_popup->Size.y <= 800,
+                "A corner-anchored color picker overran the viewport");
+        driver.key(VK_ESCAPE);
+    }
+    ui.center();
+    driver.frames(5);
+    require(ui.panel_rect().x == initial_panel.x && ui.panel_rect().y == initial_panel.y &&
+            driver.bounds("Edit test color").min.x == test_color.min.x,
+            "Moving or scaling introduced accumulated layout drift");
+    const int selection = ui.preview().selection;
+    require(host.renderer().debug_issues() == 0, "D3D11 diagnostics reported a hazard before device recreation");
+    host.recreate_graphics();
+    driver.frames(4);
+    const auto retained = host.retired_device_objects();
+    require(!retained || *retained == 0, "The retired D3D11 device retained application graphics objects");
+    require(ui.preview().selection == selection && ui.needs_blur(), "Recreated graphics did not preserve model or blur");
+    require(host.renderer().verify_context_restore(ui), "Recreated graphics lost blur support or context isolation");
+    report << "PASS Drag clamp, batched final movement and Home, focus/capture-loss cancellation, held Insert, popup interruption, "
+              "1280x720 / 1920x1080 / 2560x1440 / 3840x2160 swap-chain sizes, synthetic 150%/200% DPI, "
+              "scrolling, clipped popup dismissal, corner bounds, minimize/restore notifications, borderless round trip "
+              "and explicit device recreation.\n";
+    if (retained) report << "PASS Debug-layer live-object inspection found zero externally retained resources on the retired device.\n";
+    else report << "SKIP Debug-layer live-object inspection unavailable.\n";
+}
+
+void exercise_repetition(Host& host, Driver& driver, std::ostream& report) {
+    auto& ui = host.ui();
+    constexpr unsigned iterations = 126;
+    for (unsigned round = 0; round < iterations; ++round) {
+        driver.key(VK_INSERT);
+        require(ui.visible() == ((round & 1u) != 0), "One of the repeated native key presses was lost");
+        if (round % 21 == 0) {
+            host.set_client_size(900 + 29 * (round % 17), 580 + 21 * (round % 11));
+            driver.frames(2);
+        }
+    }
+    host.set_client_size(1280, 800);
+    driver.move(10, 10);
+    driver.frames(16);
+    require(ui.visible() && ui.visibility() == 1.0f && ui.animation_tracks() < 140 && GetCapture() != host.window(),
+            "Repeated toggles or resizes left inconsistent state");
+    report << std::format("PASS {} native toggles during six varied resizes, {} live animation tracks at finish.\n",
+                          iterations, ui.animation_tracks());
+}
+
+void capture_motion(Host& host, Driver& driver, const std::filesystem::path& evidence, std::ostream& report) {
+    const auto clips = evidence / "frames";
+    std::filesystem::create_directories(clips);
+    host.ui().settings().accent.animated = true;
+    host.ui().settings().accent.rate = 0.44f;
+    for (int frame = 0; frame < 135; ++frame) {
+        if (frame == 20 || frame == 38) host.ui().toggle();
+        if (frame == 66) driver.click("Test combo box");
+        if (frame == 91) driver.key(VK_ESCAPE);
+        if (frame == 104) driver.click("Edit test color");
+        host.frame(scene_time + static_cast<float>(frame) / 30.0f, 1.0f / 30.0f, true);
+        host.renderer().capture().save(clips / std::format("{:03}.png", frame));
+    }
+    host.ui().cancel_input();
+    host.ui().settings().accent = Settings{}.accent;
+    driver.frames(16);
+    report << "Captured 135 real DX11 frames at a 30 Hz simulation step for the animation clip.\n";
+}
+
+} // namespace
+
+void verify(Host& host, const std::filesystem::path& evidence, Log& log, VerificationOptions options) {
+    std::ofstream report(evidence / "verification.txt", std::ios::trunc);
+    require(report.good(), "Could not open verification report");
+    report << "Build " << NFS_GUI_VERSION << ", adapter " << host.renderer().adapter()
+           << ", D3D11 debug layer " << (host.renderer().debug_layer() ? "enabled" : "unavailable") << '\n';
+    Driver driver(host);
+    driver.frames(20);
+    require(host.ui().visible() && host.ui().visibility() == 1.0f, "Initial menu failed to reach its open state");
+    host.renderer().capture().save(evidence / "main-general.png");
+    if (options.fallback) {
+        require(host.ui().settings().blur > 0 && host.frame_statistics().fullscreen_passes == 1 &&
+                host.frame_statistics().frame_copies == 0 &&
+                host.frame_statistics().gui_draws > 0, "Fallback did not retain the visible UI without blur passes");
+        check_hr(host.renderer().present(), "Present fallback frame");
+        require(host.renderer().debug_issues() == 0, "D3D11 reported a fallback warning");
+        report << "PASS Explicit material fallback. The menu rendered with configured blur above zero, one scene pass and no copy.\n";
+        return;
+    }
+    exercise_slider_geometry(host, driver, evidence, report);
+    exercise_blur(host, driver, evidence, report);
+    exercise_widgets(host, driver, evidence, report);
+    exercise_theme(host, driver, evidence, report);
+    exercise_input_and_layout(host, driver, evidence, report);
+    exercise_repetition(host, driver, report);
+    require(host.renderer().debug_issues() == 0, "D3D11 reported warnings, errors or resource binding conflicts");
+    if (options.record) capture_motion(host, driver, evidence, report);
+    host.ui().watch({});
+    benchmark(host, report);
+    if (options.soak_seconds != 0) soak(host, options.soak_seconds, report);
+    require(host.renderer().debug_issues() == 0, "D3D11 reported warnings during the timing run");
+    check_hr(host.renderer().present(), "Present the final verification frame");
+    report << "\nPASS Final DXGI Present and clean D3D11 diagnostics when available.\n";
+    require(report.good(), "Verification report could not be written");
+    log.info("Verification finished successfully");
+}
+
+} // namespace nfs::host

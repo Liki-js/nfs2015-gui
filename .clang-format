@@ -1,0 +1,10 @@
+BasedOnStyle: LLVM
+Language: Cpp
+IndentWidth: 4
+NamespaceIndentation: None
+ColumnLimit: 120
+DerivePointerAlignment: false
+PointerAlignment: Left
+AllowShortIfStatementsOnASingleLine: WithoutElse
+AllowShortFunctionsOnASingleLine: Inline
+SortIncludes: CaseSensitive

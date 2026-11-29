@@ -1,0 +1,74 @@
+#pragma once
+
+#include "core/log.hpp"
+#include "gui/gui.hpp"
+#include "platform/win32/input.hpp"
+#include "renderer.hpp"
+
+namespace nfs::host {
+
+struct FrameStatistics {
+    unsigned fullscreen_passes{};
+    unsigned gui_draws{};
+    unsigned frame_copies{};
+};
+
+struct VerificationOptions {
+    unsigned soak_seconds{};
+    bool record{};
+    bool fallback{};
+};
+
+class Host {
+public:
+    Host(HINSTANCE instance, Settings settings, RendererOptions options, Log& log);
+    ~Host();
+    Host(const Host&) = delete;
+    Host& operator=(const Host&) = delete;
+
+    void initialize(const std::filesystem::path& assets, bool verification);
+    void run(int show_command);
+    void frame(float scene_time, float fixed_seconds = 0, bool effects = true);
+    void set_client_size(unsigned width, unsigned height);
+    void recreate_graphics();
+    void toggle_display_mode();
+    void set_scene(TestScene scene) { scene_ = scene; }
+
+    [[nodiscard]] HWND window() const { return window_; }
+    [[nodiscard]] Renderer& renderer() const { return *renderer_; }
+    [[nodiscard]] gui::Gui& ui() { return gui_; }
+    [[nodiscard]] bool minimized() const { return minimized_; }
+    [[nodiscard]] std::optional<unsigned> retired_device_objects() const { return retired_device_objects_; }
+    [[nodiscard]] FrameStatistics frame_statistics() const { return frame_statistics_; }
+
+private:
+    static LRESULT CALLBACK dispatch(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+    LRESULT message(UINT message, WPARAM wparam, LPARAM lparam);
+    void release_graphics();
+    void init_graphics(unsigned width, unsigned height);
+    void recover_loss(HRESULT result);
+
+    HINSTANCE instance_;
+    Log& log_;
+    RendererOptions options_;
+    gui::Gui gui_;
+    win32::Input input_;
+    HWND window_{};
+    ATOM window_class_{};
+    ImGuiContext* context_{};
+    std::unique_ptr<Renderer> renderer_;
+    TestScene scene_{TestScene::night};
+    FrameStatistics frame_statistics_;
+    std::optional<unsigned> retired_device_objects_;
+    WINDOWPLACEMENT placement_{};
+    unsigned queued_width_{}, queued_height_{};
+    float dpi_scale_{1.0f};
+    bool platform_ready_{}, render_ready_{}, verification_{}, reduced_motion_{};
+    bool closed_{}, minimized_{}, fullscreen_{}, display_change_{};
+};
+
+void verify(Host& host, const std::filesystem::path& evidence, Log& log, VerificationOptions options);
+void benchmark(Host& host, std::ostream& output);
+void soak(Host& host, unsigned seconds, std::ostream& output);
+
+} // namespace nfs::host

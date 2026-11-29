@@ -1,0 +1,5 @@
+/out/
+/ghidra/
+/.vs/
+/CMakeUserPresets.json
+*.user
