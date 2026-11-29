@@ -142,9 +142,11 @@ void benchmark(Host& host, std::ostream& output) {
         auto& ui = host.ui();
         ui.cancel_input();
         ui.set_visible(profile.visible);
-        ui.settings().blur = profile.blur;
-        ui.settings().accent.animated = profile.rgb;
-        ui.settings().scale = profile.scale;
+        auto settings = ui.settings();
+        settings.blur = profile.blur;
+        settings.accent.animated = profile.rgb;
+        settings.scale = profile.scale;
+        if (!ui.apply_settings(settings)) throw std::logic_error("Invalid benchmark settings");
         for (int frame = 0; frame < 24; ++frame) host.frame(scene_time, step, profile.effects);
         if (profile.popup) click_known(host, profile.popup);
         std::vector<double> cpu, gpu;
@@ -191,8 +193,10 @@ void benchmark(Host& host, std::ostream& output) {
             static_cast<double>(totals.gui_draws) / count,
             memory_text(memory(host)));
     }
-    host.ui().settings().scale = 1.0f;
-    host.ui().settings().accent.animated = false;
+    auto settings = host.ui().settings();
+    settings.scale = 1.0f;
+    settings.accent.animated = false;
+    if (!host.ui().apply_settings(settings)) throw std::logic_error("Invalid post-benchmark settings");
     host.ui().cancel_input();
     host.frame(scene_time, step, true);
 }
@@ -218,8 +222,10 @@ void soak(Host& host, unsigned seconds, std::ostream& output) {
             const unsigned phase = changes++ % 4;
             host.set_client_size(phase % 2 == 0 ? 1024 : 1280, phase % 2 == 0 ? 640 : 800);
             ui.set_visible(phase != 2);
-            ui.settings().accent.animated = phase == 1;
-            ui.settings().blur = phase == 0 ? 30.0f : 60.0f;
+            auto settings = ui.settings();
+            settings.accent.animated = phase == 1;
+            settings.blur = phase == 0 ? 30.0f : 60.0f;
+            if (!ui.apply_settings(settings)) throw std::logic_error("Invalid soak settings");
         }
         const float elapsed = std::chrono::duration<float>(Clock::now() - started).count();
         host.frame(elapsed, step, true);

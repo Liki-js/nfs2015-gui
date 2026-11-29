@@ -45,6 +45,7 @@ LoadSettingsResult load_settings(const std::filesystem::path& path) {
 }
 
 bool save_settings(const std::filesystem::path& path, const Settings& settings) {
+    if (!valid_settings(settings)) return false;
     std::error_code error;
     const auto destination = std::filesystem::absolute(path, error);
     if (error) return false;

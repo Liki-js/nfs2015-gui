@@ -73,7 +73,7 @@ add_library(nfs_log_win32 STATIC src/platform/log_win32/log.cpp)
 nfs_windows_target(nfs_log_win32)
 target_include_directories(nfs_log_win32 PUBLIC src/platform/log_win32)
 
-add_library(nfs_ui STATIC src/gui/gui.cpp src/gui/theme.cpp src/gui/widgets.cpp)
+add_library(nfs_ui STATIC src/gui/gui.cpp src/gui/general_page.cpp src/gui/theme.cpp src/gui/widgets.cpp)
 nfs_target(nfs_ui)
 target_include_directories(nfs_ui PUBLIC src/gui)
 target_link_libraries(nfs_ui PUBLIC nfs_core nfs_settings nfs_imgui PRIVATE nfs_log_win32)

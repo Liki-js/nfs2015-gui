@@ -393,7 +393,9 @@ void verify_recovery(HINSTANCE instance, Overlay& overlay, HWND source, std::ost
     trigger(overlay);
     wait_for(overlay, [&] { return overlay.open() && overlay.renderer()->captured(); },
              "Restoring the source did not restore its capture.");
-    overlay.gui().settings().blur = 0;
+    auto settings = overlay.gui().settings();
+    settings.blur = 0;
+    require(overlay.gui().apply_settings(settings), "Could not disable blur for the recovery check.");
     overlay.step(false);
     const auto no_blur = overlay.renderer()->snapshot(false);
     require(!overlay.renderer()->captured() && no_blur.bgra.size() >= 4 && no_blur.bgra[3] == 0,

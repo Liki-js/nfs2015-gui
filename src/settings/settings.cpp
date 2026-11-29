@@ -1,7 +1,6 @@
 #include "settings.hpp"
 
 #include <charconv>
-#include <cmath>
 #include <iomanip>
 #include <locale>
 #include <ostream>
@@ -15,17 +14,20 @@ std::string_view trim(std::string_view text) {
                                           : text.substr(first, text.find_last_not_of(" \t\r") - first + 1);
 }
 
-template<class T>
-bool number(std::string_view text, T& result, T min, T max) {
+template<class T, class Accepts>
+bool number(std::string_view text, T& result, Accepts accepts) {
     if (text.empty()) return false;
     T parsed{};
     const auto [ptr, error] = std::from_chars(text.data(), text.data() + text.size(), parsed);
-    if (error != std::errc{} || ptr != text.data() + text.size() ||
-        !std::isfinite(static_cast<double>(parsed)) || parsed < min || parsed > max) {
+    if (error != std::errc{} || ptr != text.data() + text.size() || !accepts(parsed)) {
         return false;
     }
     result = parsed;
     return true;
+}
+
+bool number(std::string_view text, float& result, SettingRange range) {
+    return number(text, result, [range](float value) { return range.contains(value); });
 }
 
 } // namespace
@@ -36,7 +38,19 @@ bool is_menu_key(int key) {
     return key == default_menu_key || key == end || (key >= f1 && key <= f11);
 }
 
+bool valid_settings(const Settings& settings) {
+    using namespace setting_limits;
+    const auto& accent = settings.accent;
+    const auto& color = accent.base;
+    return unit.contains(color.r) && unit.contains(color.g) && unit.contains(color.b) && unit.contains(color.a) &&
+        rgb_rate.contains(accent.rate) && unit.contains(accent.saturation) && unit.contains(accent.brightness) &&
+        blur.contains(settings.blur) && opacity.contains(settings.opacity) &&
+        animation_speed.contains(settings.animation_speed) && scale.contains(settings.scale) &&
+        unit.contains(settings.position_x) && unit.contains(settings.position_y) && is_menu_key(settings.menu_key);
+}
+
 LoadSettingsResult parse_settings(std::string_view input) {
+    using namespace setting_limits;
     if (input.size() > max_settings_size) return {{}, SettingsStatus::unreadable};
     LoadSettingsResult result{{}, SettingsStatus::loaded};
     auto& settings = result.settings;
@@ -58,7 +72,7 @@ LoadSettingsResult parse_settings(std::string_view input) {
         bool valid = true;
         if (key == "version") {
             int version{};
-            if (!number(value, version, 1, 1000000) || version_seen) {
+            if (!number(value, version, [](int v) { return v >= 1 && v <= 1000000; }) || version_seen) {
                 return {{}, SettingsStatus::unreadable};
             }
             if (version != 1) return {{}, SettingsStatus::unsupported};
@@ -69,30 +83,28 @@ LoadSettingsResult parse_settings(std::string_view input) {
             if (parsed) settings.accent.base = *parsed;
         } else if (key == "animated_rgb") {
             int animated{};
-            valid = number(value, animated, 0, 1);
+            valid = number(value, animated, [](int v) { return v == 0 || v == 1; });
             if (valid) settings.accent.animated = animated != 0;
         } else if (key == "rgb_rate") {
-            valid = number(value, settings.accent.rate, 0.05f, 1.0f);
+            valid = number(value, settings.accent.rate, rgb_rate);
         } else if (key == "rgb_saturation") {
-            valid = number(value, settings.accent.saturation, 0.0f, 1.0f);
+            valid = number(value, settings.accent.saturation, unit);
         } else if (key == "rgb_brightness") {
-            valid = number(value, settings.accent.brightness, 0.0f, 1.0f);
+            valid = number(value, settings.accent.brightness, unit);
         } else if (key == "blur") {
-            valid = number(value, settings.blur, 0.0f, 100.0f);
+            valid = number(value, settings.blur, blur);
         } else if (key == "opacity") {
-            valid = number(value, settings.opacity, 55.0f, 100.0f);
+            valid = number(value, settings.opacity, opacity);
         } else if (key == "animation_speed") {
-            valid = number(value, settings.animation_speed, 0.25f, 2.0f);
+            valid = number(value, settings.animation_speed, animation_speed);
         } else if (key == "scale") {
-            valid = number(value, settings.scale, 0.85f, 1.5f);
+            valid = number(value, settings.scale, scale);
         } else if (key == "position_x") {
-            valid = number(value, settings.position_x, 0.0f, 1.0f);
+            valid = number(value, settings.position_x, unit);
         } else if (key == "position_y") {
-            valid = number(value, settings.position_y, 0.0f, 1.0f);
+            valid = number(value, settings.position_y, unit);
         } else if (key == "menu_key") {
-            int menu_key{};
-            valid = number(value, menu_key, 0, 255) && is_menu_key(menu_key);
-            if (valid) settings.menu_key = menu_key;
+            valid = number(value, settings.menu_key, is_menu_key);
         }
         if (!valid) result.status = SettingsStatus::repaired;
     }

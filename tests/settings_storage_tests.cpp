@@ -35,6 +35,11 @@ void storage() {
     const auto reload = load_settings(fixture.path);
     require(reload.status == SettingsStatus::loaded && reload.settings.blur == written.blur &&
             reload.settings.menu_key == written.menu_key, "Saved settings did not round trip");
+    auto invalid = written;
+    invalid.opacity = 75.0f;
+    invalid.position_y = 1.1f;
+    require(!save_settings(fixture.path, invalid) && load_settings(fixture.path).settings == reload.settings,
+            "An invalid settings snapshot modified the previous file");
     {
         std::ifstream file(fixture.path, std::ios::binary);
         const std::string bytes{std::istreambuf_iterator<char>(file), {}};

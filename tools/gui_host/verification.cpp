@@ -16,6 +16,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 
 namespace nfs::host {
@@ -251,7 +252,7 @@ void exercise_slider_geometry(Host& host, Driver& driver, const std::filesystem:
     require(save_settings(settings_file, fixture), "Could not write the native reload fixture");
     const auto loaded = load_settings(settings_file);
     require(loaded.status == SettingsStatus::loaded, "Could not read the native reload fixture");
-    ui.settings() = loaded.settings;
+    require(ui.apply_settings(loaded.settings), "Could not apply the reloaded slider settings");
     driver.frames(28);
     const auto blur = driver.bounds("Background blur");
     require(std::abs(find_rail(host.renderer().capture(), blur).thumb - gui::slider_rail(blur.min.x, blur.max.x, 7).last) < 1.7f,
@@ -261,21 +262,23 @@ void exercise_slider_geometry(Host& host, Driver& driver, const std::filesystem:
     driver.key(VK_F9);
     require(!ui.visible(), "Configured F9 could not close the menu");
     driver.key(VK_F9);
-    ui.settings() = saved;
+    require(ui.apply_settings(saved), "Could not restore the slider settings");
     driver.frames(24);
     report << std::format("PASS Painted float/int tracks share [{}, {}] px; endpoints, quartiles, release-only drag, reload to 100% and configured F9.\n",
                           float_rail.left, float_rail.right);
 }
 
 void exercise_blur(Host& host, Driver& driver, const std::filesystem::path& evidence, std::ostream& report) {
-    auto& settings = host.ui().settings();
-    const float opacity = settings.opacity, amount = settings.blur;
+    const auto saved = host.ui().settings();
+    auto settings = saved;
     settings.opacity = 55;
     settings.blur = 0;
+    require(host.ui().apply_settings(settings), "Could not disable blur");
     driver.frames(28, false);
     const auto raw = host.renderer().capture();
     const auto panel = host.ui().panel_rect();
     settings.blur = 100;
+    require(host.ui().apply_settings(settings), "Could not set maximum blur");
     driver.frames(28, false);
     const auto filtered = host.renderer().capture();
     const double before = texture_detail(raw, panel), after = texture_detail(filtered, panel);
@@ -298,6 +301,7 @@ void exercise_blur(Host& host, Driver& driver, const std::filesystem::path& evid
     for (const auto& test : cases) {
         settings.blur = test.blur;
         settings.opacity = test.opacity;
+        require(host.ui().apply_settings(settings), "Could not apply the contrast settings");
         driver.frames(28, false);
         const auto pixels = host.renderer().capture();
         const auto detail = texture_detail(pixels, panel);
@@ -329,8 +333,7 @@ void exercise_blur(Host& host, Driver& driver, const std::filesystem::path& evid
     host.set_scene(TestScene::night);
     report << std::format("PASS Contrast reference and five combinations. {} opaque text pixels matched after maximum blur.\n",
                           foreground_count);
-    settings.opacity = opacity;
-    settings.blur = amount;
+    require(host.ui().apply_settings(saved), "Could not restore the blur settings");
     driver.frames(2);
 }
 
@@ -338,6 +341,7 @@ void exercise_widgets(Host& host, Driver& driver, const std::filesystem::path& e
     using namespace std::string_view_literals;
     auto& ui = host.ui();
     const auto& preview = ui.preview();
+    const auto before_preview = ui.settings();
     require(driver.visible("Main") && driver.visible("General"), "Two-level navigation is unavailable");
     driver.click("Main");
     driver.click("General");
@@ -460,7 +464,7 @@ void exercise_widgets(Host& host, Driver& driver, const std::filesystem::path& e
     require(preview.color.animated && !ui.settings().accent.animated, "Per-color animation changed the global accent setting");
     driver.click(14, 18);
     require(!driver.popup(), "Outside click did not dismiss the color picker");
-    require(argb(ui.settings().accent.base) == initial_accent, "Test color edited the separate accent value");
+    require(ui.settings() == before_preview, "Preview controls modified the application settings");
     driver.click("Animated RGB");
     const auto hue = argb(ui.accent());
     driver.frames(24);
@@ -494,7 +498,9 @@ void exercise_widgets(Host& host, Driver& driver, const std::filesystem::path& e
             ui.settings().scale > 1.25f && ui.panel_rect().z - ui.panel_rect().x > initial_width,
             "Appearance controls did not update the settings and rendered layout");
 
-    ui.settings().scale = 0.88f;
+    auto scaled = ui.settings();
+    scaled.scale = 0.88f;
+    require(ui.apply_settings(scaled), "Could not apply 88% interface scale");
     driver.key(VK_INSERT);
     driver.key(VK_INSERT);
     constexpr unsigned cursor_x = 28, cursor_y = 28;
@@ -516,7 +522,7 @@ void exercise_widgets(Host& host, Driver& driver, const std::filesystem::path& e
     }
     require(cursor_pixels >= 20, "Software mouse cursor disappeared below 100% interface scale");
 
-    ui.settings() = appearance;
+    require(ui.apply_settings(appearance), "Could not restore the appearance settings");
     driver.frames(5);
     report << "PASS Main / General, checkbox, button, combo keyboard/Escape, popup click isolation, two independent colors, "
               "HEX alpha, RGB/HSV, malformed drafts, whole-string shortcut/paste checks, restore, accent animation, "
@@ -525,14 +531,15 @@ void exercise_widgets(Host& host, Driver& driver, const std::filesystem::path& e
 
 void exercise_theme(Host& host, Driver& driver, const std::filesystem::path& evidence, std::ostream& report) {
     auto& ui = host.ui();
-    auto& settings = ui.settings();
-    const auto saved = settings.accent;
+    const auto saved = ui.settings();
+    auto settings = saved;
     const auto initial_color = argb(ui.preview().color.base);
     constexpr std::array<std::uint32_t, 7> accents{
         0xFFFFA462, 0xFF48D7F0, 0xFFBC83F7, 0xFF79D996, 0xFFF56462, 0xFF689BFF, 0xFFF9F9FF
     };
     for (const auto packed : accents) {
         settings.accent.base = from_argb(packed);
+        require(ui.apply_settings(settings), "Could not apply the static accent");
         driver.move(10, 10);
         driver.frames(8);
         const auto panel = ui.panel_rect();
@@ -551,7 +558,7 @@ void exercise_theme(Host& host, Driver& driver, const std::filesystem::path& evi
                 argb(ui.preview().color.base) == initial_color, "Global accent did not match the rail or overwrote a local color");
         if (packed == accents[1]) pixels.save(evidence / "cyan-accent.png");
     }
-    settings.accent = saved;
+    require(ui.apply_settings(saved), "Could not restore the accent settings");
     driver.move(15, 15);
     driver.frames(16);
     const auto button = driver.bounds("Test button");
@@ -749,7 +756,9 @@ void exercise_input_and_layout(Host& host, Driver& driver, const std::filesystem
     require(ui.panel_rect().w <= 720.0f && ui.panel_rect().z <= 1280.0f, "Panel clipped at 200% DPI");
     driver.dpi(96);
     host.set_client_size(1280, 485);
-    ui.settings().scale = 1.50f;
+    auto settings = ui.settings();
+    settings.scale = 1.50f;
+    require(ui.apply_settings(settings), "Could not apply 150% interface scale");
     driver.frames(8);
     const auto reduced = ui.panel_rect();
     driver.wheel(reduced.x + 240, reduced.y + 145, WHEEL_DELTA * 10);
@@ -761,7 +770,8 @@ void exercise_input_and_layout(Host& host, Driver& driver, const std::filesystem
     require(!driver.visible("Test combo box") && !driver.popup() && driver.visible("Interface scale"),
             "A clipped Combo retained its popup or blocked access to the bottom of the page");
     host.renderer().capture().save(evidence / "limited-height.png");
-    ui.settings().scale = 1.0f;
+    settings.scale = 1.0f;
+    require(ui.apply_settings(settings), "Could not restore 100% interface scale");
     SendMessageW(hwnd, WM_SIZE, SIZE_MINIMIZED, 0);
     require(host.minimized(), "Win32 minimize notification was ignored");
     driver.frames();
@@ -772,8 +782,9 @@ void exercise_input_and_layout(Host& host, Driver& driver, const std::filesystem
     const auto initial_panel = ui.panel_rect();
     const auto test_color = driver.bounds("Edit test color");
     for (const auto [x, y] : {std::pair{0.0f, 0.0f}, {1.0f, 0.0f}, {0.0f, 1.0f}, {1.0f, 1.0f}}) {
-        ui.settings().position_x = x;
-        ui.settings().position_y = y;
+        settings.position_x = x;
+        settings.position_y = y;
+        require(ui.apply_settings(settings), "Could not move the menu to a viewport corner");
         driver.frames(5);
         require(driver.visible("Edit test color"), "Color picker anchor could not reach a corner");
         driver.click("Edit test color");
@@ -827,11 +838,70 @@ void exercise_repetition(Host& host, Driver& driver, std::ostream& report) {
                           iterations, ui.animation_tracks());
 }
 
+void exercise_settings_contract(Host& host, Driver& driver, std::ostream& report) {
+    static_assert(std::is_same_v<decltype(std::declval<gui::Gui&>().settings()), const Settings&>);
+    auto& ui = host.ui();
+    const auto saved = ui.settings();
+    driver.click("Background blur", 0.37f);
+    const auto committed = ui.settings();
+    require(committed.blur != saved.blur, "Live blur did not update the settings");
+
+    const auto scale = driver.bounds("Interface scale");
+    const float x = std::lerp(scale.min.x, scale.max.x, 0.71f);
+    const float y = (scale.min.y + scale.max.y) * 0.5f;
+    driver.move(x, y);
+    driver.frames();
+    driver.down(x, y);
+    driver.frames(3);
+    require(ImGui::GetActiveID() && ui.settings() == committed, "Held scale changed the configuration");
+
+    auto invalid = committed;
+    invalid.blur = 91.0f;
+    invalid.scale = std::numeric_limits<float>::quiet_NaN();
+    require(!ui.apply_settings(invalid) && ui.settings() == committed, "Invalid configuration changed live settings");
+    driver.frames();
+    require(ImGui::GetActiveID() && ImGui::GetIO().MouseDown[0], "Invalid configuration interrupted the active edit");
+
+    const HWND window = host.window();
+    SendMessageW(window, WM_KILLFOCUS, 0, 0);
+    driver.up(x, y);
+    driver.frames(3);
+    require(ui.settings() == committed && ImGui::GetActiveID() == 0 && !ImGui::GetIO().MouseDown[0] &&
+            GetCapture() != window, "Focus loss committed pending scale, lost live blur or retained input capture");
+    SendMessageW(window, WM_SETFOCUS, 0, 0);
+    driver.up(x, y);
+    driver.frames();
+    require(ui.settings() == committed, "A late release applied the canceled draft");
+    driver.click("Interface scale", 0.67f);
+    require(ui.settings().scale > committed.scale && ui.settings().blur == committed.blur,
+            "A new scale edit could not commit on release after focus returned");
+
+    const auto before_color_edit = ui.settings();
+    driver.click("Edit accent color");
+    driver.frames(12);
+    driver.click("Hexadecimal color");
+    driver.type(L"086");
+    require(driver.popup() && ImGui::GetActiveID() && ui.settings() == before_color_edit,
+            "A partial HEX entry unexpectedly modified the settings");
+    SendMessageW(window, WM_KILLFOCUS, 0, 0);
+    driver.frames();
+    require(!driver.popup() && ImGui::GetActiveID() == 0 && ui.settings() == before_color_edit,
+            "Focus loss retained the color editor or changed the committed color");
+    SendMessageW(window, WM_SETFOCUS, 0, 0);
+    driver.frames();
+    require(ui.apply_settings(saved), "Could not restore the settings after the focus checks");
+    driver.frames(20);
+    report << "PASS Validated configuration rejects mixed invalid fields atomically. Focus loss cancels scale and HEX drafts, "
+              "keeps live edits and allows a new release to commit after focus returns.\n";
+}
+
 void capture_motion(Host& host, Driver& driver, const std::filesystem::path& evidence, std::ostream& report) {
     const auto clips = evidence / "frames";
     std::filesystem::create_directories(clips);
-    host.ui().settings().accent.animated = true;
-    host.ui().settings().accent.rate = 0.44f;
+    auto settings = host.ui().settings();
+    settings.accent.animated = true;
+    settings.accent.rate = 0.44f;
+    require(host.ui().apply_settings(settings), "Could not configure motion capture");
     for (int frame = 0; frame < 135; ++frame) {
         if (frame == 20 || frame == 38) host.ui().toggle();
         if (frame == 66) driver.click("Test combo box");
@@ -841,7 +911,8 @@ void capture_motion(Host& host, Driver& driver, const std::filesystem::path& evi
         host.renderer().capture().save(clips / std::format("{:03}.png", frame));
     }
     host.ui().cancel_input();
-    host.ui().settings().accent = Settings{}.accent;
+    settings.accent = Settings{}.accent;
+    require(host.ui().apply_settings(settings), "Could not restore the static accent");
     driver.frames(16);
     report << "Captured 135 real DX11 frames at a 30 Hz simulation step for the animation clip.\n";
 }
@@ -874,6 +945,7 @@ void verify(Host& host, const std::filesystem::path& evidence, Log& log, Verific
     exercise_repetition(host, driver, report);
     require(host.renderer().debug_issues() == 0, "D3D11 reported warnings, errors or resource binding conflicts");
     if (options.record) capture_motion(host, driver, evidence, report);
+    exercise_settings_contract(host, driver, report);
     host.ui().watch({});
     benchmark(host, report);
     if (options.soak_seconds != 0) soak(host, options.soak_seconds, report);

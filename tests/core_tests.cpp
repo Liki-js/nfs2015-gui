@@ -9,6 +9,7 @@
 #include <limits>
 #include <sstream>
 #include <stdexcept>
+#include <utility>
 
 namespace {
 
@@ -150,6 +151,38 @@ void settings() {
             parse_settings("blur=15\n").status == SettingsStatus::unreadable &&
             parse_settings(std::string(max_settings_size + 1, ' ')).status == SettingsStatus::unreadable,
             "Invalid version or oversized input was accepted");
+
+    const auto endpoints = parse_settings(
+        "version=1\naccent=#0000FFFF\nblur=0\nblur=nan\nopacity=100\nanimation_speed=0.25\n"
+        "scale=1.5\nscale=inf\nposition_x=0\nposition_y=1\nrgb_rate=0.05\nrgb_saturation=0\nrgb_brightness=1\n");
+    require(endpoints.status == SettingsStatus::repaired && endpoints.settings.blur == 0.0f &&
+            endpoints.settings.scale == 1.5f && valid_settings(endpoints.settings),
+            "INI v1 did not retain valid endpoints when a later occurrence was invalid");
+    require(valid_settings(Settings{}) && valid_settings(written) && valid_settings(read) &&
+            valid_settings(repaired.settings), "A configuration accepted by the INI codec failed validation");
+
+    constexpr auto infinity = std::numeric_limits<float>::infinity();
+    constexpr auto nan = std::numeric_limits<float>::quiet_NaN();
+    for (const auto [member, bad_value] : {std::pair{&Settings::blur, -infinity}, {&Settings::opacity, 54.0f},
+            {&Settings::animation_speed, 2.1f}, {&Settings::scale, nan}, {&Settings::position_x, -0.1f},
+            {&Settings::position_y, infinity}}) {
+        auto invalid = written;
+        invalid.*member = bad_value;
+        require(!valid_settings(invalid), "Validator accepted an invalid appearance or position value");
+    }
+    for (const auto component : {&Rgba::r, &Rgba::g, &Rgba::b, &Rgba::a}) {
+        auto invalid = written;
+        invalid.accent.base.*component = 1.1f;
+        require(!valid_settings(invalid), "Validator accepted a channel outside the supported color range");
+    }
+    for (const auto [member, bad_value] : {std::pair{&ColorSetting::rate, 0.0f},
+            {&ColorSetting::saturation, -0.1f}, {&ColorSetting::brightness, nan}}) {
+        auto invalid = written;
+        invalid.accent.*member = bad_value;
+        require(!valid_settings(invalid), "Validator accepted an invalid animated color parameter");
+    }
+    written.menu_key = 0x1b;
+    require(!valid_settings(written), "Validator accepted an unsupported menu key");
 }
 
 } // namespace

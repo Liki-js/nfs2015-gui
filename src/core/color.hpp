@@ -9,6 +9,7 @@ namespace nfs {
 
 struct Rgba {
     float r{}, g{}, b{}, a{1.0f};
+    bool operator==(const Rgba&) const = default;
 };
 
 struct ColorSetting {
@@ -17,6 +18,7 @@ struct ColorSetting {
     float rate{0.20f};
     float saturation{0.73f};
     float brightness{1.0f};
+    bool operator==(const ColorSetting&) const = default;
 };
 
 Rgba rgb8(unsigned red, unsigned green, unsigned blue, unsigned alpha = 255);

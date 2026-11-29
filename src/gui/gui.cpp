@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdio>
 #include <span>
+#include <stdexcept>
 #include <utility>
 
 namespace nfs::gui {
@@ -18,6 +19,23 @@ namespace {
 constexpr char panel_window[] = "##NFS_GUI";
 
 } // namespace
+
+Gui::Gui(const Settings& settings) {
+    if (!commit_settings(settings)) throw std::invalid_argument("Invalid initial GUI settings");
+}
+
+bool Gui::commit_settings(const Settings& settings) {
+    if (!valid_settings(settings)) return false;
+    settings_ = settings;
+    return true;
+}
+
+bool Gui::apply_settings(const Settings& settings) {
+    if (settings == settings_) return true;
+    if (!commit_settings(settings)) return false;
+    cancel_input();
+    return true;
+}
 
 void Gui::init(const std::filesystem::path& fonts, Log& log) {
     auto& io = ImGui::GetIO();
@@ -58,7 +76,7 @@ void Gui::begin_frame(float seconds, bool reduced_motion) {
     }
     if (cancel_pending_) {
         cancel_pending_ = false;
-        editing_scale_ = false;
+        general_.cancel_input();
         ImGui::ClearActiveID();
         if (!GImGui->OpenPopupStack.empty()) ImGui::ClosePopupToLevel(0, false);
     }
@@ -68,7 +86,7 @@ void Gui::begin_frame(float seconds, bool reduced_motion) {
                         reduced_motion ? 0.0f : (visible_ ? 0.24f : 0.19f),
                         visible_ ? Easing::out : Easing::in_out);
     accent_clock_.advance(step, settings_.accent.rate);
-    preview_clock_.advance(step, preview_.color.rate);
+    general_.advance(step);
     theme_.accent = accent_clock_.color(settings_.accent);
 }
 
@@ -93,8 +111,16 @@ void Gui::cancel_input() {
 }
 
 void Gui::center() {
-    settings_.position_x = settings_.position_y = 0.5f;
+    set_panel_position(0.5f, 0.5f);
     recenter_pending_ = true;
+}
+
+void Gui::set_panel_position(float x, float y) {
+    if (settings_.position_x == x && settings_.position_y == y) return;
+    auto edited = settings_;
+    edited.position_x = x;
+    edited.position_y = y;
+    static_cast<void>(commit_settings(edited));
 }
 
 bool Gui::needs_blur() const {
@@ -194,8 +220,11 @@ void Gui::draw(ImTextureID blurred_scene, bool effects) {
     const ImVec2 size(std::min(room.x, t.px(t.m.width)), std::min(room.y, t.px(t.m.height)));
     const ImVec2 travel = room - size;
     if (drag_) {
-        if (travel.x > 0.0f) settings_.position_x = std::clamp(drag_->origin.x + drag_->offset.x / travel.x, 0.0f, 1.0f);
-        if (travel.y > 0.0f) settings_.position_y = std::clamp(drag_->origin.y + drag_->offset.y / travel.y, 0.0f, 1.0f);
+        const float x = travel.x > 0.0f
+            ? std::clamp(drag_->origin.x + drag_->offset.x / travel.x, 0.0f, 1.0f) : settings_.position_x;
+        const float y = travel.y > 0.0f
+            ? std::clamp(drag_->origin.y + drag_->offset.y / travel.y, 0.0f, 1.0f) : settings_.position_y;
+        set_panel_position(x, y);
     }
     const ImVec2 fixed{
         std::floor(margin + settings_.position_x * travel.x),
@@ -314,56 +343,8 @@ void Gui::draw(ImTextureID blurred_scene, bool effects) {
 }
 
 void Gui::draw_general(Widgets& widgets) {
-    const auto& t = theme_;
-    t.push_text(TextRole::title);
-    ImGui::TextUnformatted("UI Preview");
-    ImGui::PopFont();
-    widgets.separator();
-
-    widgets.checkbox("Test checkbox", preview_.checkbox);
-    widgets.slider("Test float slider", preview_.test_float, 0.0f, 100.0f, "%.1f%%");
-    widgets.slider("Test integer slider", preview_.test_integer, 0, 12);
-    const auto color_row = [&](const char* name, const char* editor_label, ColorSetting& setting,
-                               const HueClock& clock, ColorEditor& editor, bool individual) {
-        const float right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - t.px(t.m.swatch);
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(name);
-        ImGui::SameLine(right);
-        widgets.color(editor_label, setting, clock, editor, individual);
-    };
-    color_row("Test color", "Edit test color", preview_.color, preview_clock_, preview_editor_, true);
-
-    constexpr const char* options[] = {"Option 1", "Option 2", "Option 3", "Option 4"};
-    widgets.combo("Test combo box", preview_.selection, options);
-    if (widgets.button("Test button", ButtonVariant::primary)) ++preview_.actions;
-    widgets.tooltip("Increment a local counter.");
-    if (preview_.actions != 0) {
-        ImGui::SameLine();
-        ImGui::AlignTextToFramePadding();
-        t.push_text(TextRole::secondary);
-        ImGui::TextColored(vector(t.p.secondary), "Pressed %u", preview_.actions);
-        ImGui::PopFont();
-    }
-
-    widgets.separator();
-    t.push_text(TextRole::section);
-    ImGui::TextColored(vector(t.p.secondary), "%s", "Appearance");
-    ImGui::PopFont();
-    widgets.slider("Background blur", settings_.blur, 0.0f, 100.0f, "%.0f%%");
-    widgets.slider("Menu opacity", settings_.opacity, 55.0f, 100.0f, "%.0f%%");
-    color_row("Accent color", "Edit accent color", settings_.accent, accent_clock_, accent_editor_, false);
-    widgets.checkbox("Animated RGB", settings_.accent.animated);
-    if (settings_.accent.animated) widgets.slider("RGB speed", settings_.accent.rate, 0.05f, 1.0f, "%.2f Hz");
-    widgets.slider("Animation speed", settings_.animation_speed, 0.25f, 2.0f, "%.2fx");
-    // Keep the target geometry fixed while the slider is under the pointer.
-    if (!editing_scale_) scale_edit_ = settings_.scale;
-    const bool changed = widgets.slider("Interface scale", scale_edit_, 0.85f, 1.5f, "%.2fx");
-    const bool active = ImGui::IsItemActive();
-    if (!active && (changed || (editing_scale_ && ImGui::IsItemDeactivatedAfterEdit()))) {
-        settings_.scale = scale_edit_;
-    }
-    editing_scale_ = active;
-    widgets.tooltip("User multiplier. Windows DPI is applied separately.");
+    const auto edited = general_.draw(widgets, theme_, settings_, accent_clock_);
+    if (edited != settings_) static_cast<void>(commit_settings(edited));
 }
 
 } // namespace nfs::gui
