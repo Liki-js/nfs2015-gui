@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <cstddef>
 #include <utility>
 
 // Use the same native key mapping as the Win32 backend, without calling its
@@ -112,6 +113,7 @@ LRESULT CALLBACK WindowInput::attach_hook(int code, WPARAM wparam, LPARAM lparam
             if (event.message == input->attach_message_ &&
                 SetWindowSubclass(event.hwnd, window_proc, subclass_id, reinterpret_cast<DWORD_PTR>(input))) {
                 input->focused_ = GetFocus() == event.hwnd;
+                input->refresh_raw_devices(event.hwnd);
                 input->ready_.store(true, std::memory_order_release);
             } else {
                 input->window_.store(nullptr, std::memory_order_release);
@@ -140,6 +142,8 @@ void WindowInput::detach(HWND window) {
     open_.store(false, std::memory_order_release);
     cancel(window);
     key_owners_.fill(KeyOwner::none);
+    raw_keys_.clear();
+    raw_keyboard_ = false;
     tracking_mouse_ = false;
     RemoveWindowSubclass(window, window_proc, subclass_id);
     window_.store(nullptr, std::memory_order_release);
@@ -155,15 +159,20 @@ LRESULT WindowInput::process(HWND window, UINT message, WPARAM wparam, LPARAM lp
     }
 
     switch (message) {
-    case WM_SETFOCUS:
+    case WM_SETFOCUS: {
         focused_ = true;
         push({Kind::focus, 0, 0, true});
-        break;
+        const LRESULT result = DefSubclassProc(window, message, wparam, lparam);
+        refresh_raw_devices(window);
+        return result;
+    }
     case WM_KILLFOCUS:
         focused_ = false;
         open_.store(false, std::memory_order_release);
         cancel(window);
         key_owners_.fill(KeyOwner::none);
+        raw_keys_.clear();
+        raw_keyboard_ = false;
         push({Kind::focus});
         break;
     case WM_CANCELMODE:
@@ -185,6 +194,11 @@ LRESULT WindowInput::process(HWND window, UINT message, WPARAM wparam, LPARAM lp
             push({Kind::text, static_cast<unsigned>(wparam)});
             return 0;
         }
+        break;
+    case WM_INPUT:
+        // RIM_INPUT cleanup belongs to dispatch of this message. Doing it in
+        // WH_GETMESSAGE can interfere with neighboring raw keyboard messages.
+        if (process_raw_input(window, wparam, lparam)) return DefWindowProcW(window, message, wparam, lparam);
         break;
     default:
         if (process_mouse(window, message, wparam, lparam)) {
@@ -286,21 +300,27 @@ void WindowInput::button(HWND window, unsigned index, bool down) {
     push({Kind::button, index, 0, down});
 }
 
-void WindowInput::start_mouse(HWND window) {
-    native_buttons_.store(false, std::memory_order_relaxed);
+void WindowInput::refresh_raw_devices(HWND window) {
+    raw_mouse_ = nullptr;
+    raw_keyboard_ = false;
     std::array<RAWINPUTDEVICE, 32> devices{};
     UINT count = static_cast<UINT>(devices.size());
     const UINT registered = GetRegisteredRawInputDevices(devices.data(), &count, sizeof(RAWINPUTDEVICE));
-    if (registered != static_cast<UINT>(-1)) {
-        for (UINT i = 0; i < registered; ++i) {
-            const auto& device = devices[i];
-            if (device.usUsagePage != 1 || device.usUsage != 2 ||
-                (device.dwFlags & RIDEV_NOLEGACY) != RIDEV_NOLEGACY) continue;
-            const HWND target = device.hwndTarget ? device.hwndTarget : window;
-            if (GetWindowThreadProcessId(target, nullptr) == GetCurrentThreadId()) raw_mouse_ = target;
-            break;
-        }
+    if (registered == static_cast<UINT>(-1)) return;
+    for (UINT i = 0; i < registered; ++i) {
+        const auto& device = devices[i];
+        if (device.usUsagePage != 1 || (device.hwndTarget && device.hwndTarget != window)) continue;
+        const bool no_legacy = (device.dwFlags & RIDEV_NOLEGACY) == RIDEV_NOLEGACY;
+        if (device.usUsage == 2 && no_legacy) raw_mouse_ = window;
+        if (device.usUsage == 6 && !no_legacy) raw_keyboard_ = true;
     }
+}
+
+void WindowInput::start_mouse(HWND window) {
+    native_buttons_.store(false, std::memory_order_relaxed);
+    refresh_raw_devices(window);
+    held_at_open_.fill(0);
+    if (raw_keyboard_ && GetKeyboardState(held_at_open_.data())) raw_keys_.exclude_tracked_keys(held_at_open_);
     mouse_owner_.store(this, std::memory_order_release);
     // Some game loops consume mouse messages before DispatchMessage. This hook
     // observes only our game window's message thread while the menu is open.
@@ -313,8 +333,8 @@ LRESULT CALLBACK WindowInput::mouse_hook(int code, WPARAM wparam, LPARAM lparam)
     if (code == HC_ACTION && wparam == PM_REMOVE && input && input->open()) {
         auto& message = *reinterpret_cast<MSG*>(lparam);
         const HWND window = input->window_.load(std::memory_order_acquire);
-        if (window && ((message.hwnd == window && input->process_mouse(window, message.message, message.wParam, message.lParam)) ||
-            (input->raw_mouse_ && message.hwnd == input->raw_mouse_ && input->process_raw_mouse(window, message)))) {
+        if (window && message.hwnd == window &&
+            input->process_mouse(window, message.message, message.wParam, message.lParam)) {
             message.message = WM_NULL;
             message.wParam = 0;
             message.lParam = 0;
@@ -323,21 +343,40 @@ LRESULT CALLBACK WindowInput::mouse_hook(int code, WPARAM wparam, LPARAM lparam)
     return CallNextHookEx(nullptr, code, wparam, lparam);
 }
 
-bool WindowInput::process_raw_mouse(HWND window, const MSG& message) {
-    if (message.message != WM_INPUT || GET_RAWINPUT_CODE_WPARAM(message.wParam) != RIM_INPUT) return false;
+bool WindowInput::process_raw_input(HWND window, WPARAM source, LPARAM handle) {
+    const bool overlay = open();
+    if ((!raw_keyboard_ && (!overlay || raw_mouse_ != window)) ||
+        GET_RAWINPUT_CODE_WPARAM(source) != RIM_INPUT) return false;
+
     RAWINPUT input{};
     UINT size = sizeof(input);
-    if (GetRawInputData(reinterpret_cast<HRAWINPUT>(message.lParam), RID_INPUT, &input, &size,
-                        sizeof(RAWINPUTHEADER)) == static_cast<UINT>(-1) || input.header.dwType != RIM_TYPEMOUSE) {
-        return false;
+    const DWORD error = GetLastError();
+    const UINT bytes = GetRawInputData(reinterpret_cast<HRAWINPUT>(handle), RID_INPUT, &input, &size, sizeof(RAWINPUTHEADER));
+    SetLastError(error);
+    if (bytes == static_cast<UINT>(-1)) return false;
+    if (input.header.dwType == RIM_TYPEKEYBOARD && raw_keyboard_ &&
+        bytes >= offsetof(RAWINPUT, data) + sizeof(RAWKEYBOARD)) {
+        const auto& key = input.data.keyboard;
+        const bool system = key.VKey == VK_MENU || key.Message == WM_SYSKEYDOWN || key.Message == WM_SYSKEYUP ||
+            GetKeyState(VK_MENU) < 0;
+        const bool shortcut = key.VKey == menu_key_ && focused_ && !system &&
+            enabled_.load(std::memory_order_acquire) && modifiers() == 0;
+        if (key.VKey >= held_at_open_.size()) return false;
+        const bool held_at_open = overlay && (held_at_open_[key.VKey] & 0x80) != 0;
+        return raw_keys_.consume(input.header.hDevice, key, overlay, shortcut, system, held_at_open);
     }
-    const auto& mouse = input.data.mouse;
+    return input.header.dwType == RIM_TYPEMOUSE && overlay && raw_mouse_ == window &&
+        bytes >= offsetof(RAWINPUT, data) + sizeof(RAWMOUSE) && process_raw_mouse(window, input.data.mouse);
+}
+
+bool WindowInput::process_raw_mouse(HWND window, const RAWMOUSE& mouse) {
     // Preserve the release if the game received its matching press before the menu opened.
     for (unsigned index = 0; index < 5; ++index) {
         if ((mouse.usButtonFlags & (RI_MOUSE_LEFT_BUTTON_UP << (2 * index))) &&
             (held_buttons_ & (1u << index)) == 0) return false;
     }
-    POINT point = message.pt;
+    const DWORD position = GetMessagePos();
+    POINT point{GET_X_LPARAM(position), GET_Y_LPARAM(position)};
     if (ScreenToClient(window, &point)) {
         push({.kind=Kind::move, .x=static_cast<float>(point.x), .y=static_cast<float>(point.y)});
     }
@@ -350,7 +389,6 @@ bool WindowInput::process_raw_mouse(HWND window, const MSG& message) {
         push({.kind=Kind::wheel, .x=mouse.usButtonFlags & RI_MOUSE_HWHEEL ? -delta : 0.0f,
               .y=mouse.usButtonFlags & RI_MOUSE_WHEEL ? delta : 0.0f});
     }
-    DefWindowProcW(message.hwnd, message.message, message.wParam, message.lParam);
     return true;
 }
 

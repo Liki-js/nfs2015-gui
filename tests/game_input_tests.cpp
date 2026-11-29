@@ -142,6 +142,71 @@ void keyboard_routes(bool queued) {
     require(keys.legacy[VK_F4].presses == 1 && keys.legacy[VK_F4].releases == 1, "Alt+F4 was trapped by the GUI");
     require(keys.legacy[VK_INSERT].presses == 0 && keys.legacy[VK_INSERT].releases == 0,
         "The menu hotkey leaked to the game");
+
+    key(WM_KEYDOWN, 'D');
+    SendMessageW(game.hwnd, WM_KILLFOCUS, 0, 0);
+    require(!input.open(), "Losing focus kept the GUI's input capture active");
+    SendMessageW(game.hwnd, WM_SETFOCUS, 0, 0);
+    key(WM_KEYDOWN, 'D');
+    key(WM_KEYUP, 'D', released);
+    require(keys.legacy['D'].presses == 1 && keys.legacy['D'].releases == 1,
+        "After regaining focus the game did not receive a fresh key pair");
+}
+
+void raw_keyboard_routes() {
+    nfs::game::RawKeyboard input;
+    int first_keyboard{}, second_keyboard{};
+    const auto packet = [&](HANDLE device, USHORT key, USHORT scan, USHORT flags, bool open,
+                            bool shortcut = false, bool system = false, bool held_at_open = false) {
+        RAWKEYBOARD raw{};
+        raw.MakeCode = scan;
+        raw.Flags = flags;
+        raw.VKey = key;
+        return input.consume(device, raw, open, shortcut, system, held_at_open);
+    };
+
+    constexpr USHORT w = 0x11;
+    constexpr USHORT a = 0x1e;
+    require(!packet(&first_keyboard, 'W', w, 0, false), "Raw gameplay press was captured while closed");
+    std::array<BYTE, 256> held{};
+    held['W'] = held['A'] = 0x80;
+    input.exclude_tracked_keys(held);
+    require(held['W'] == 0 && held['A'] == 0x80, "The focus snapshot lost which makes were unobserved");
+    require(packet(&first_keyboard, 'W', w, 0, true), "Raw gameplay repeat leaked into the open menu");
+    require(packet(&second_keyboard, 'W', w, 0, true),
+        "New press from another keyboard leaked to the game");
+    require(!packet(&first_keyboard, 'W', w, RI_KEY_BREAK, true),
+        "The other keyboard swallowed the original gameplay release");
+    require(packet(&second_keyboard, 'W', w, RI_KEY_BREAK, false),
+        "Raw menu-held key was released into the game after closing");
+
+    require(packet(&first_keyboard, 'A', a, 0, true), "Raw key-down bypassed GUI capture");
+    require(packet(&first_keyboard, 'A', a, 0, false), "Raw menu-key repeat leaked after closing");
+    require(packet(&first_keyboard, 'A', a, RI_KEY_BREAK, false), "Raw menu-key break leaked after closing");
+    require(!packet(&first_keyboard, 'A', a, 0, false) &&
+            !packet(&first_keyboard, 'A', a, RI_KEY_BREAK, false), "The next gameplay press did not recover");
+
+    require(packet(&second_keyboard, 'A', a, 0, true, false, false, true) &&
+            packet(&first_keyboard, 'A', a, 0, true, false, false, true),
+        "Autorepeat of a previously held key was not filtered");
+    require(!packet(&first_keyboard, 'A', a, RI_KEY_BREAK, true),
+        "A key held before attaching lost its raw release");
+    require(!packet(&second_keyboard, 'A', a, RI_KEY_BREAK, false),
+        "An ambiguous held-at-open snapshot swallowed a possible gameplay release");
+
+    constexpr USHORT insert = 0x52;
+    require(packet(&first_keyboard, VK_INSERT, insert, RI_KEY_E0, false, true), "Raw shortcut leaked before opening");
+    require(packet(&first_keyboard, VK_INSERT, insert, RI_KEY_E0 | RI_KEY_BREAK, false),
+        "Raw shortcut release changed owner");
+    require(!packet(&first_keyboard, VK_F4, 0x3e, 0, true, false, true) &&
+            !packet(&first_keyboard, VK_F4, 0x3e, RI_KEY_BREAK, true, false, true),
+        "The Raw Input filter trapped a system shortcut");
+
+    require(packet(&first_keyboard, 'W', w, 0, true), "Menu-owned key setup failed");
+    input.clear(); // The game releases its devices when the window loses focus.
+    require(!packet(&first_keyboard, 'W', w, RI_KEY_BREAK, false) &&
+            !packet(&first_keyboard, 'W', w, 0, false) &&
+            !packet(&first_keyboard, 'W', w, RI_KEY_BREAK, false), "Focus reset retained stale raw ownership");
 }
 
 } // namespace
@@ -155,6 +220,7 @@ int main() {
         require(RegisterClassW(&win_class) != 0, "Could not register Win32 input test window class");
         keyboard_routes(false);
         keyboard_routes(true);
+        raw_keyboard_routes();
         std::cout << "Game and GUI kept their own keyboard sequences.\n";
         return 0;
     } catch (const std::exception& error) {

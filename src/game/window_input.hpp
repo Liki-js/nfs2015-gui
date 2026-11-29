@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Windows.h>
+#include "game/raw_keyboard.hpp"
 
 #include <array>
 #include <atomic>
@@ -44,8 +44,10 @@ private:
     LRESULT process(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
     bool process_key(HWND window, UINT message, WPARAM key, LPARAM state);
     bool process_mouse(HWND window, UINT message, WPARAM wparam, LPARAM position);
-    bool process_raw_mouse(HWND window, const MSG& message);
+    bool process_raw_input(HWND window, WPARAM source, LPARAM handle);
+    bool process_raw_mouse(HWND window, const RAWMOUSE& mouse);
     void button(HWND window, unsigned index, bool down);
+    void refresh_raw_devices(HWND window);
     void start_mouse(HWND window);
     void toggle(HWND window);
     void cancel(HWND window);
@@ -75,12 +77,15 @@ private:
 
     // Owned by the game window's thread.
     std::array<KeyOwner, 512> key_owners_{};
+    RawKeyboard raw_keys_;
+    std::array<BYTE, 256> held_at_open_{};
     unsigned held_buttons_{};
     bool tracking_mouse_{};
     bool owns_capture_{};
     bool focused_{};
     HHOOK mouse_hook_{};
     HWND raw_mouse_{};
+    bool raw_keyboard_{};
 
     // Used on the render thread for an input path with no Win32 button messages.
     unsigned sampled_buttons_{};
