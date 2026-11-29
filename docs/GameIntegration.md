@@ -1,6 +1,6 @@
 # Stage 01 — Game Integration
 
-> Отчёт о реализации External Overlay. Он описывает отдельный рабочий вариант и результаты его проверки. Последующее исследование внутреннего графического прохода приведено в [InternalFrame](InternalFrame.md) и [AsiLoaderEvaluation](AsiLoaderEvaluation.md).
+> Архивный отчёт о реализации External Overlay. Разработка и исследование его дефектов приостановлены. Целевая реализация проекта — Internal ASI. [Сборка Internal ASI](InternalIntegration.md) · [Опциональная сборка External Overlay](../README.md#external-overlay)
 
 ## Статус
 
@@ -56,7 +56,7 @@ Release-сборка `NFS2015Overlay.exe` показывает существу�
 Проверены конфигурации Debug и Release на x64 MSVC 19.51, Windows SDK 10.0.26100.0 и CMake 4.4.4.
 
 ```powershell
-cmake --preset vs2026 -B out/game-integration-build
+cmake --preset vs2026 -B out/game-integration-build -DNFS_GUI_BUILD_EXTERNAL_OVERLAY=ON
 cmake --build out/game-integration-build --config Release
 ctest --test-dir out/game-integration-build -C Release --output-on-failure
 cmake --install out/game-integration-build --config Release --prefix out/stage01-overlay

@@ -1,7 +1,7 @@
 #include "renderer.hpp"
 
-#include "core/log.hpp"
-#include "gui/gui.hpp"
+#include "log.hpp"
+#include "gui.hpp"
 #include "shaders.hpp"
 
 #include <d3dcompiler.h>

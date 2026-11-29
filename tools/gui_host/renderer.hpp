@@ -1,6 +1,6 @@
 #pragma once
 
-#include "renderer/dx11/frame_gui.hpp"
+#include "frame_gui.hpp"
 
 #include <dxgi1_2.h>
 #include <filesystem>

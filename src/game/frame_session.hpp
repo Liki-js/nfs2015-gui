@@ -1,13 +1,14 @@
 #pragma once
 
-#include "core/settings.hpp"
-#include "gui/gui.hpp"
-#include "renderer/dx11/frame_gui.hpp"
+#include "settings.hpp"
+#include "gui.hpp"
+#include "frame_gui.hpp"
 
 #include <d3d11_4.h>
 #include <dxgi.h>
 
 #include <chrono>
+#include <filesystem>
 #include <mutex>
 #include <optional>
 

@@ -1,12 +1,15 @@
 #pragma once
 
-#include "core/color.hpp"
+#include "color.hpp"
 
-#include <filesystem>
+#include <cstddef>
+#include <iosfwd>
+#include <string_view>
 
 namespace nfs {
 
 inline constexpr int default_menu_key = 0x2d; // VK_INSERT
+inline constexpr std::size_t max_settings_size = 16 * 1024;
 
 struct Settings {
     ColorSetting accent{rgb8(255, 164, 98)};
@@ -26,9 +29,8 @@ struct LoadSettingsResult {
     SettingsStatus status{SettingsStatus::missing};
 };
 
-std::filesystem::path default_settings_directory();
-LoadSettingsResult load_settings(const std::filesystem::path& path);
-bool save_settings(const std::filesystem::path& path, const Settings& settings);
 bool is_menu_key(int key);
+LoadSettingsResult parse_settings(std::string_view input);
+void write_settings(std::ostream& output, const Settings& settings);
 
 } // namespace nfs

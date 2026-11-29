@@ -1,4 +1,5 @@
 #include "overlay.hpp"
+#include "settings_storage.hpp"
 
 #include <Shellapi.h>
 #include <imgui_impl_win32.h>

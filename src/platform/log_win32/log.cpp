@@ -1,4 +1,4 @@
-#include "core/log.hpp"
+#include "log.hpp"
 
 #include <Windows.h>
 

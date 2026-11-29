@@ -1,8 +1,8 @@
 #pragma once
 
 #include "capture.hpp"
-#include "core/log.hpp"
-#include "renderer/dx11/blur.hpp"
+#include "log.hpp"
+#include "blur.hpp"
 
 #include <dcomp.h>
 #include <dxgi1_2.h>

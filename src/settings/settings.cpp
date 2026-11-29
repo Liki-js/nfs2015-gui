@@ -1,22 +1,13 @@
-#include "core/settings.hpp"
-
-#include <Windows.h>
-#include <ShlObj.h>
+#include "settings.hpp"
 
 #include <charconv>
 #include <cmath>
-#include <fstream>
 #include <iomanip>
 #include <locale>
-#include <memory>
-#include <stdexcept>
-#include <string>
-#include <string_view>
+#include <ostream>
 
 namespace nfs {
 namespace {
-
-constexpr std::uintmax_t max_settings_size = 16 * 1024;
 
 std::string_view trim(std::string_view text) {
     const auto first = text.find_first_not_of(" \t\r");
@@ -37,45 +28,19 @@ bool number(std::string_view text, T& result, T min, T max) {
     return true;
 }
 
-struct TempFile {
-    std::filesystem::path path;
-    ~TempFile() { if (!path.empty()) DeleteFileW(path.c_str()); }
-};
-
 } // namespace
 
 bool is_menu_key(int key) {
-    return key == VK_INSERT || key == VK_END || (key >= VK_F1 && key <= VK_F11);
+    // INI v1 stores Windows virtual-key codes as integers.
+    constexpr int end = 0x23, f1 = 0x70, f11 = 0x7a;
+    return key == default_menu_key || key == end || (key >= f1 && key <= f11);
 }
 
-std::filesystem::path default_settings_directory() {
-    PWSTR raw = nullptr;
-    const HRESULT result = SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &raw);
-    const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> folder(raw, CoTaskMemFree);
-    if (FAILED(result) || !folder) throw std::runtime_error("Local AppData is unavailable");
-    return std::filesystem::path(folder.get()) / L"NFS2015Gui";
-}
-
-LoadSettingsResult load_settings(const std::filesystem::path& path) {
-    std::error_code error;
-    const auto size = std::filesystem::file_size(path, error);
-    if (error) {
-        return {{}, error == std::errc::no_such_file_or_directory ? SettingsStatus::missing
-                                                                  : SettingsStatus::unreadable};
-    }
-    if (size > max_settings_size) return {{}, SettingsStatus::unreadable};
-    std::ifstream file(path, std::ios::binary);
-    if (!file) return {{}, SettingsStatus::unreadable};
-    std::string data(static_cast<std::size_t>(size), '\0');
-    file.read(data.data(), static_cast<std::streamsize>(data.size()));
-    if (!file || file.peek() != std::char_traits<char>::eof() || file.bad()) {
-        return {{}, SettingsStatus::unreadable};
-    }
-
+LoadSettingsResult parse_settings(std::string_view input) {
+    if (input.size() > max_settings_size) return {{}, SettingsStatus::unreadable};
     LoadSettingsResult result{{}, SettingsStatus::loaded};
     auto& settings = result.settings;
     bool version_seen = false;
-    std::string_view input(data);
     if (input.starts_with("\xEF\xBB\xBF")) input.remove_prefix(3);
     while (!input.empty()) {
         const auto newline = input.find('\n');
@@ -134,37 +99,19 @@ LoadSettingsResult load_settings(const std::filesystem::path& path) {
     return version_seen ? result : LoadSettingsResult{{}, SettingsStatus::unreadable};
 }
 
-bool save_settings(const std::filesystem::path& path, const Settings& settings) {
-    std::error_code error;
-    const auto destination = std::filesystem::absolute(path, error);
-    if (error) return false;
-    const auto directory = destination.parent_path();
-    std::filesystem::create_directories(directory, error);
-    if (error) return false;
-
-    GUID id{};
-    wchar_t suffix[39]{};
-    if (FAILED(CoCreateGuid(&id)) || StringFromGUID2(id, suffix, 39) == 0) return false;
-    TempFile staged{directory / (std::wstring(L"nfs-") + suffix + L".tmp")};
-    std::ofstream file(staged.path, std::ios::trunc);
-    file.imbue(std::locale::classic());
-    file << std::setprecision(9)
-         << "version=1\naccent=" << hex_rgba(settings.accent.base)
-         << "\nanimated_rgb=" << (settings.accent.animated ? 1 : 0)
-         << "\nrgb_rate=" << settings.accent.rate
-         << "\nrgb_saturation=" << settings.accent.saturation
-         << "\nrgb_brightness=" << settings.accent.brightness
-         << "\nblur=" << settings.blur << "\nopacity=" << settings.opacity
-         << "\nanimation_speed=" << settings.animation_speed
-         << "\nscale=" << settings.scale
-         << "\nposition_x=" << settings.position_x << "\nposition_y=" << settings.position_y
-         << "\nmenu_key=" << settings.menu_key << '\n';
-    file.close();
-    if (!file || !MoveFileExW(staged.path.c_str(), destination.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        return false;
-    }
-    staged.path.clear();
-    return true;
+void write_settings(std::ostream& output, const Settings& settings) {
+    output.imbue(std::locale::classic());
+    output << std::setprecision(9)
+           << "version=1\naccent=" << hex_rgba(settings.accent.base)
+           << "\nanimated_rgb=" << (settings.accent.animated ? 1 : 0)
+           << "\nrgb_rate=" << settings.accent.rate
+           << "\nrgb_saturation=" << settings.accent.saturation
+           << "\nrgb_brightness=" << settings.accent.brightness
+           << "\nblur=" << settings.blur << "\nopacity=" << settings.opacity
+           << "\nanimation_speed=" << settings.animation_speed
+           << "\nscale=" << settings.scale
+           << "\nposition_x=" << settings.position_x << "\nposition_y=" << settings.position_y
+           << "\nmenu_key=" << settings.menu_key << '\n';
 }
 
 } // namespace nfs

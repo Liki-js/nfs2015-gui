@@ -1,6 +1,6 @@
 #pragma once
 
-#include "renderer/dx11/pass.hpp"
+#include "pass.hpp"
 #include "target.hpp"
 
 #include <memory>

@@ -1,6 +1,6 @@
-#include "gui/theme.hpp"
+#include "theme.hpp"
 
-#include "core/log.hpp"
+#include "log.hpp"
 
 #include <algorithm>
 #include <cstdlib>

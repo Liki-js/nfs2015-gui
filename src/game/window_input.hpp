@@ -1,6 +1,6 @@
 #pragma once
 
-#include "game/raw_keyboard.hpp"
+#include "raw_keyboard.hpp"
 
 #include <array>
 #include <atomic>

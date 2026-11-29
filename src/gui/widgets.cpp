@@ -1,7 +1,7 @@
 #define IMGUI_DEFINE_MATH_OPERATORS
-#include "gui/widgets.hpp"
+#include "widgets.hpp"
 
-#include "gui/geometry.hpp"
+#include "geometry.hpp"
 
 #include <imgui_internal.h>
 

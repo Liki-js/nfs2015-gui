@@ -1,7 +1,7 @@
-#include "renderer/dx11/frame_gui.hpp"
+#include "frame_gui.hpp"
 
-#include "core/log.hpp"
-#include "gui/gui.hpp"
+#include "log.hpp"
+#include "gui.hpp"
 
 #include <imgui_impl_dx11.h>
 

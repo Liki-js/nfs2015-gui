@@ -1,6 +1,6 @@
-#include "game/window_input.hpp"
+#include "window_input.hpp"
 
-#include "gui/gui.hpp"
+#include "gui.hpp"
 
 #include <CommCtrl.h>
 #include <windowsx.h>

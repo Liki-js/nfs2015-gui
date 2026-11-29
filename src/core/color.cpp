@@ -1,4 +1,4 @@
-#include "core/color.hpp"
+#include "color.hpp"
 
 #include <algorithm>
 #include <charconv>

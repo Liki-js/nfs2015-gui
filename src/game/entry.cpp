@@ -1,6 +1,7 @@
-#include "core/log.hpp"
-#include "game/frame_session.hpp"
-#include "game/window_input.hpp"
+#include "log.hpp"
+#include "frame_session.hpp"
+#include "window_input.hpp"
+#include "settings_storage.hpp"
 
 #include <MinHook.h>
 

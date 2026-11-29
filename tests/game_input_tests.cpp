@@ -1,4 +1,4 @@
-#include "game/window_input.hpp"
+#include "window_input.hpp"
 
 #include <array>
 #include <iostream>

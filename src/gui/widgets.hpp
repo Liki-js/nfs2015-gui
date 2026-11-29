@@ -1,7 +1,7 @@
 #pragma once
 
-#include "gui/animation.hpp"
-#include "gui/theme.hpp"
+#include "animation.hpp"
+#include "theme.hpp"
 
 #include <array>
 #include <span>

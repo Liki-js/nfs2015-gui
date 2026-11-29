@@ -1,7 +1,8 @@
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "host.hpp"
+#include "settings_storage.hpp"
 
-#include "gui/geometry.hpp"
+#include "geometry.hpp"
 
 #include <imgui_internal.h>
 #include <windowsx.h>

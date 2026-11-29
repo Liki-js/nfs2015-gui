@@ -1,8 +1,8 @@
 #pragma once
 
-#include "core/log.hpp"
-#include "gui/gui.hpp"
-#include "platform/win32/input.hpp"
+#include "log.hpp"
+#include "gui.hpp"
+#include "input.hpp"
 #include "renderer.hpp"
 
 namespace nfs::host {

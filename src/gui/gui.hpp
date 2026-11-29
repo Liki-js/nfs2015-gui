@@ -1,7 +1,7 @@
 #pragma once
 
-#include "core/settings.hpp"
-#include "gui/widgets.hpp"
+#include "settings.hpp"
+#include "widgets.hpp"
 
 #include <optional>
 

@@ -1,6 +1,6 @@
-#include "renderer/dx11/pass.hpp"
+#include "pass.hpp"
 
-#include "core/log.hpp"
+#include "log.hpp"
 #include "shaders.hpp"
 
 #include <d3dcompiler.h>

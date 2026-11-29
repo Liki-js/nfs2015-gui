@@ -1,4 +1,4 @@
-#include "gui/animation.hpp"
+#include "animation.hpp"
 
 #include <algorithm>
 #include <cmath>

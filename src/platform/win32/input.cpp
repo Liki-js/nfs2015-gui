@@ -1,6 +1,6 @@
 #include "input.hpp"
 
-#include "gui/gui.hpp"
+#include "gui.hpp"
 
 #include <imgui_impl_win32.h>
 #include <windowsx.h>

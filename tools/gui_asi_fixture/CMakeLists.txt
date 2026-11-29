@@ -6,7 +6,6 @@ get_filename_component(project_root "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
 add_subdirectory("${project_root}" project EXCLUDE_FROM_ALL)
 
 set(fixture_runtime "${CMAKE_CURRENT_BINARY_DIR}/runtime/$<CONFIG>")
-set(host "${project_root}/tools/gui_host")
 
 add_executable(gui_asi_fixture launcher.cpp)
 target_compile_features(gui_asi_fixture PRIVATE cxx_std_20)
@@ -16,15 +15,9 @@ target_link_libraries(gui_asi_fixture PRIVATE shell32)
 set_target_properties(gui_asi_fixture PROPERTIES
     OUTPUT_NAME NFS2015AsiFixture RUNTIME_OUTPUT_DIRECTORY "${fixture_runtime}")
 
-add_library(gui_asi_module MODULE module.cpp
-    "${host}/benchmarks.cpp"
-    "${host}/main.cpp"
-    "${host}/renderer.cpp"
-    "${host}/verification.cpp")
-target_compile_options(gui_asi_module PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
-target_include_directories(gui_asi_module PRIVATE
-    "${CMAKE_CURRENT_BINARY_DIR}/project/generated")
-target_link_libraries(gui_asi_module PRIVATE nfs_gui windowscodecs ole32 shell32 psapi)
+add_library(gui_asi_module MODULE module.cpp)
+nfs_windows_target(gui_asi_module)
+target_link_libraries(gui_asi_module PRIVATE nfs_gui_host_code)
 set_target_properties(gui_asi_module PROPERTIES
     OUTPUT_NAME NFS2015GuiFixture SUFFIX ".asi"
     LIBRARY_OUTPUT_DIRECTORY "${fixture_runtime}/plugins")
@@ -39,3 +32,7 @@ add_custom_target(gui_asi_assets
         "${fixture_runtime}/assets/fonts"
     VERBATIM)
 add_dependencies(gui_asi_fixture gui_asi_module gui_asi_assets)
+
+nfs_expect_links(gui_asi_fixture PRIVATE shell32)
+nfs_expect_links(gui_asi_module PRIVATE nfs_gui_host_code)
+nfs_check_targets("${project_root}/src")

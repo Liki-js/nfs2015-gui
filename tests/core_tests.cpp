@@ -1,16 +1,13 @@
-#include "core/color.hpp"
-#include "core/settings.hpp"
-#include "gui/animation.hpp"
-#include "gui/geometry.hpp"
+#include "color.hpp"
+#include "settings.hpp"
+#include "animation.hpp"
+#include "geometry.hpp"
 
-#include <Windows.h>
-
-#include <cmath>
 #include <array>
-#include <filesystem>
-#include <fstream>
+#include <cmath>
 #include <iostream>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 
 namespace {
@@ -22,15 +19,6 @@ void require(bool passed, const char* reason) {
 bool approximately(float x, float y, float tolerance = 0.0001f) {
     return std::abs(x - y) < tolerance;
 }
-
-struct FixtureFile {
-    std::filesystem::path path = std::filesystem::temp_directory_path() /
-        ("nfs2015-stage01-settings-" + std::to_string(GetCurrentProcessId()) + ".ini");
-    ~FixtureFile() {
-        std::error_code error;
-        std::filesystem::remove(path, error);
-    }
-};
 
 void colors() {
     using namespace nfs;
@@ -123,8 +111,6 @@ void geometry() {
 
 void settings() {
     using namespace nfs;
-    const FixtureFile fixture;
-    require(load_settings(fixture.path).status == SettingsStatus::missing, "Missing file was not recoverable");
     Settings written;
     written.accent = {rgb8(9, 40, 120, 80), true, 0.91f, 0.21f, 0.51f};
     written.blur = 93.25f;
@@ -133,40 +119,37 @@ void settings() {
     written.scale = 1.4f;
     written.position_x = 0.73f;
     written.position_y = 0.06f;
-    written.menu_key = VK_F7;
-    require(save_settings(fixture.path, written), "Settings could not be saved");
-    const auto reload = load_settings(fixture.path);
+    constexpr int f7 = 0x76; // INI v1 virtual-key value.
+    written.menu_key = f7;
+    std::ostringstream output;
+    write_settings(output, written);
+    require(output.good() && output.view().starts_with("version=1\naccent=#09287850\n"),
+            "Serialization changed the version or accent format");
+    const auto reload = parse_settings(output.view());
     const auto& read = reload.settings;
     require(reload.status == SettingsStatus::loaded && argb(read.accent.base) == 0x50092878u &&
             read.accent.animated && approximately(read.accent.rate, 0.91f) && approximately(read.accent.saturation, 0.21f) &&
             approximately(read.accent.brightness, 0.51f) && approximately(read.blur, 93.25f) && approximately(read.opacity, 77.1f) &&
             approximately(read.animation_speed, 1.35f) && approximately(read.scale, 1.4f) && approximately(read.position_x, 0.73f) &&
-            approximately(read.position_y, 0.06f) && read.menu_key == VK_F7, "Valid settings round trip lost values");
-    {
-        std::ofstream file(fixture.path, std::ios::trunc);
-        file << "version=1\nblur=nan\nopacity=180\nscale=1.25\nposition_x=\nmenu_key=27\nno equals\naccent=#09080706\n";
-    }
-    const auto repaired = load_settings(fixture.path);
+            approximately(read.position_y, 0.06f) && read.menu_key == f7, "Valid settings round trip lost values");
+    const auto repaired = parse_settings(
+        "version=1\nblur=nan\nopacity=180\nscale=1.25\nposition_x=\nmenu_key=27\nno equals\naccent=#09080706\n");
     require(repaired.status == SettingsStatus::repaired && approximately(repaired.settings.blur, 60) &&
             approximately(repaired.settings.opacity, 83) && approximately(repaired.settings.scale, 1.25f) &&
-            approximately(repaired.settings.position_x, 0.5f) && repaired.settings.menu_key == VK_INSERT &&
+            approximately(repaired.settings.position_x, 0.5f) && repaired.settings.menu_key == default_menu_key &&
             argb(repaired.settings.accent.base) == 0x06090807u, "Malformed configuration was not safely repaired");
-    {
-        std::ofstream file(fixture.path, std::ios::trunc);
-        file << "version=2\nopacity=59\n";
-    }
-    const auto newer = load_settings(fixture.path);
+    const auto newer = parse_settings("version=2\nopacity=59\n");
     require(newer.status == SettingsStatus::unsupported && approximately(newer.settings.opacity, 83),
             "Unrecognized file version was loaded");
-    require(save_settings(fixture.path, Settings{}) && load_settings(fixture.path).status == SettingsStatus::loaded,
-            "Explicit reset did not replace the versioned configuration");
-    HANDLE lock = CreateFileW(fixture.path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    require(lock != INVALID_HANDLE_VALUE, "Could not arrange sharing failure");
-    const bool swapped = save_settings(fixture.path, written);
-    CloseHandle(lock);
-    require(!swapped && approximately(load_settings(fixture.path).settings.blur, 60),
-            "A blocked replacement modified the previous settings");
+    const auto legacy = parse_settings("\xEF\xBB\xBF" " version = 1\r\nunknown_key=value\r\nmenu_key=35\r\n");
+    require(legacy.status == SettingsStatus::loaded && legacy.settings.menu_key == 0x23,
+            "BOM, CRLF, unknown fields or End stopped working");
+    require(is_menu_key(0x70) && is_menu_key(0x7a) && !is_menu_key(0x6f) && !is_menu_key(0x7b),
+            "Function-key limits changed");
+    require(parse_settings("version=1\nversion=1\n").status == SettingsStatus::unreadable &&
+            parse_settings("blur=15\n").status == SettingsStatus::unreadable &&
+            parse_settings(std::string(max_settings_size + 1, ' ')).status == SettingsStatus::unreadable,
+            "Invalid version or oversized input was accepted");
 }
 
 } // namespace
@@ -177,7 +160,7 @@ int main() {
         animation();
         geometry();
         settings();
-        std::cout << "Color conversions, slider geometry, DPI, elapsed-time animations and settings lifecycle passed.\n";
+        std::cout << "Color conversions, slider geometry, DPI, elapsed-time animations and the INI codec passed.\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

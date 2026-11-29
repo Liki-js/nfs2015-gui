@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/color.hpp"
+#include "color.hpp"
 
 #include <imgui.h>
 

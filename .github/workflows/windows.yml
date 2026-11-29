@@ -1,0 +1,25 @@
+name: Windows build and architecture
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Configure and validate the CMake graph
+        run: |
+          New-Item -ItemType Directory -Force out/vs2022/.cmake/api/v1/query | Out-Null
+          New-Item -ItemType File -Force out/vs2022/.cmake/api/v1/query/codemodel-v2 | Out-Null
+          cmake --preset vs2022 -DBUILD_TESTING=ON -DNFS_GUI_BUILD_EXTERNAL_OVERLAY=OFF
+      - name: Validate the resolved test libraries
+        run: ./cmake/VerifyTestLinks.ps1 -BuildDirectory out/vs2022
+      - name: Build Internal ASI, Test Host and tests in Release
+        run: cmake --build out/vs2022 --config Release --parallel
+      - name: Run model, storage and keyboard tests
+        run: ctest --test-dir out/vs2022 -C Release --output-on-failure --no-tests=error -R '^(gui\.core|settings\.storage|game\.keyboard)$'

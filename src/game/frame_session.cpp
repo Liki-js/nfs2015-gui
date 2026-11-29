@@ -1,7 +1,8 @@
-#include "game/frame_session.hpp"
+#include "frame_session.hpp"
+#include "settings_storage.hpp"
 
-#include "core/log.hpp"
-#include "game/window_input.hpp"
+#include "log.hpp"
+#include "window_input.hpp"
 
 #include <imgui_impl_dx11.h>
 #include <imgui_impl_win32.h>

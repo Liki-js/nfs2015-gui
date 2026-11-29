@@ -1,6 +1,6 @@
-#include "renderer/dx11/blur.hpp"
+#include "blur.hpp"
 
-#include "core/log.hpp"
+#include "log.hpp"
 #include "shaders.hpp"
 
 #include <algorithm>

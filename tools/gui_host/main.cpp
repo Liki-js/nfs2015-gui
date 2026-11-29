@@ -1,6 +1,6 @@
 #include "host.hpp"
 
-#include "core/settings.hpp"
+#include "settings_storage.hpp"
 
 #include <Shellapi.h>
 #include <dwmapi.h>

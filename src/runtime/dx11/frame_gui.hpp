@@ -1,6 +1,6 @@
 #pragma once
 
-#include "renderer/dx11/blur.hpp"
+#include "blur.hpp"
 
 #include <d3d11_1.h>
 
