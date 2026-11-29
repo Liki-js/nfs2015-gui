@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <utility>
 
 // Use the same native key mapping as the Win32 backend, without calling its
 // WndProc handler from the game's separate window thread.
@@ -16,6 +17,21 @@ namespace nfs::game {
 namespace {
 
 constexpr unsigned ctrl = 1, shift = 2, alt = 4, super = 8;
+constexpr LPARAM extended_key = LPARAM{1} << 24;
+constexpr LPARAM alt_context = LPARAM{1} << 29;
+constexpr LPARAM previously_down = LPARAM{1} << 30;
+
+std::size_t key_slot(WPARAM key, LPARAM state) {
+    if (key == VK_SHIFT && ((state >> 16) & 0xff) == MapVirtualKeyW(VK_RSHIFT, MAPVK_VK_TO_VSC)) {
+        return VK_RSHIFT;
+    }
+    // Win32 uses one virtual key for both Ctrl keys and for Enter / keypad Enter.
+    return static_cast<std::size_t>(key) + (state & extended_key ? 256 : 0);
+}
+
+bool is_modifier(WPARAM key) {
+    return key == VK_CONTROL || key == VK_SHIFT || key == VK_MENU || key == VK_LWIN || key == VK_RWIN;
+}
 
 unsigned modifiers() {
     unsigned result = 0;
@@ -123,7 +139,7 @@ void WindowInput::detach(HWND window) {
     ready_.store(false, std::memory_order_release);
     open_.store(false, std::memory_order_release);
     cancel(window);
-    held_keys_.fill(false);
+    key_owners_.fill(KeyOwner::none);
     tracking_mouse_ = false;
     RemoveWindowSubclass(window, window_proc, subclass_id);
     window_.store(nullptr, std::memory_order_release);
@@ -147,7 +163,7 @@ LRESULT WindowInput::process(HWND window, UINT message, WPARAM wparam, LPARAM lp
         focused_ = false;
         open_.store(false, std::memory_order_release);
         cancel(window);
-        held_keys_.fill(false);
+        key_owners_.fill(KeyOwner::none);
         push({Kind::focus});
         break;
     case WM_CANCELMODE:
@@ -162,15 +178,7 @@ LRESULT WindowInput::process(HWND window, UINT message, WPARAM wparam, LPARAM lp
         }
         break;
     case WM_KEYDOWN: case WM_KEYUP: case WM_SYSKEYDOWN: case WM_SYSKEYUP:
-        if ((message == WM_KEYDOWN || message == WM_SYSKEYDOWN) && wparam == menu_key_ && focused_ &&
-            enabled_.load(std::memory_order_acquire) &&
-            (lparam & ((LPARAM{1} << 29) | (LPARAM{1} << 30))) == 0 &&
-            (modifiers() & (ctrl | shift | alt | super)) == 0) {
-            held_keys_[menu_key_] = true;
-            toggle(window);
-            return 0;
-        }
-        if (process_key(message, wparam, lparam)) return 0;
+        if (process_key(window, message, wparam, lparam)) return 0;
         break;
     case WM_CHAR: case WM_IME_CHAR:
         if (open() && wparam > 0 && wparam <= 0xffff) {
@@ -187,25 +195,44 @@ LRESULT WindowInput::process(HWND window, UINT message, WPARAM wparam, LPARAM lp
     return DefSubclassProc(window, message, wparam, lparam);
 }
 
-bool WindowInput::process_key(UINT message, WPARAM key, LPARAM state) {
-    if (key >= held_keys_.size()) return false;
+bool WindowInput::process_key(HWND window, UINT message, WPARAM key, LPARAM state) {
+    if (key >= 256) return false;
+    auto& pressed_by = key_owners_[key_slot(key, state)];
     const bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
-    const bool initial = down && (state & (LPARAM{1} << 30)) == 0;
-    const bool was_held = held_keys_[key];
-    if (!down) held_keys_[key] = false;
-    if (was_held && key == menu_key_) return true;
-    // System shortcuts and releases for keys the game saw remain with the game.
-    if (!open() || key == VK_MENU || (state & (LPARAM{1} << 29)) != 0) return was_held;
-    if (!initial && !was_held) return false;
-    if (initial) held_keys_[key] = true;
-
-    if (key == VK_HOME && !wants_text_.load(std::memory_order_relaxed)) {
-        if (initial) push({Kind::center});
-        return true;
+    const bool overlay = open();
+    const bool system = key == VK_MENU || (state & alt_context) != 0;
+    if (down && pressed_by == KeyOwner::none) {
+        // A repeat may be the first message seen after attaching or regaining focus.
+        if (state & previously_down) {
+            pressed_by = KeyOwner::game;
+        } else if (key == menu_key_ && focused_ && !system &&
+                   enabled_.load(std::memory_order_acquire) && modifiers() == 0) {
+            pressed_by = KeyOwner::shortcut;
+            toggle(window);
+        } else if (overlay && !system) {
+            if (key == VK_HOME && !wants_text_.load(std::memory_order_relaxed)) {
+                pressed_by = KeyOwner::shortcut;
+                push({Kind::center});
+            } else {
+                pressed_by = KeyOwner::menu;
+            }
+        } else {
+            pressed_by = KeyOwner::game;
+        }
     }
-    const ImGuiKey mapped = ImGui_ImplWin32_KeyEventToImGuiKey(key, state);
-    push({Kind::key, static_cast<unsigned>(mapped), modifiers(), down});
-    return true;
+
+    const KeyOwner owner = down ? pressed_by : std::exchange(pressed_by, KeyOwner::none);
+    if (owner == KeyOwner::menu && overlay) {
+        const ImGuiKey mapped = ImGui_ImplWin32_KeyEventToImGuiKey(key, state);
+        push({Kind::key, static_cast<unsigned>(mapped), modifiers(), down});
+    } else if (overlay && is_modifier(key)) {
+        push({Kind::key, ImGuiKey_None, modifiers()});
+    }
+
+    // Keep the release with the consumer of the first press. In particular, a
+    // duplicate down while the menu is open cannot take a release from the game.
+    if (owner == KeyOwner::game) return down && overlay && !system;
+    return owner != KeyOwner::none;
 }
 
 bool WindowInput::process_mouse(HWND window, UINT message, WPARAM wparam, LPARAM client_position) {

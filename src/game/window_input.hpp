@@ -27,6 +27,7 @@ public:
 
 private:
     enum class Kind { reset, focus, move, leave, button, wheel, key, text, center };
+    enum class KeyOwner : unsigned char { none, game, menu, shortcut };
     struct Event {
         Kind kind;
         unsigned value{};
@@ -41,7 +42,7 @@ private:
     static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam,
                                         LPARAM lparam, UINT_PTR id, DWORD_PTR ref);
     LRESULT process(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
-    bool process_key(UINT message, WPARAM key, LPARAM state);
+    bool process_key(HWND window, UINT message, WPARAM key, LPARAM state);
     bool process_mouse(HWND window, UINT message, WPARAM wparam, LPARAM position);
     bool process_raw_mouse(HWND window, const MSG& message);
     void button(HWND window, unsigned index, bool down);
@@ -73,7 +74,7 @@ private:
     std::atomic_bool native_buttons_{};
 
     // Owned by the game window's thread.
-    std::array<bool, 256> held_keys_{};
+    std::array<KeyOwner, 512> key_owners_{};
     unsigned held_buttons_{};
     bool tracking_mouse_{};
     bool owns_capture_{};
