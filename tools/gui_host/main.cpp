@@ -224,10 +224,10 @@ void Host::frame(float scene_time, float fixed_seconds, bool effects) {
     auto& io = ImGui::GetIO();
     if (fixed_seconds > 0) io.DeltaTime = fixed_seconds;
     gui_.configure(io.DisplaySize, dpi_scale_);
-    ImGui::NewFrame();
     gui_.begin_frame(io.DeltaTime, reduced_motion_);
     renderer_->draw_scene(scene_time, scene_);
     const auto rendered = renderer_->draw_gui(gui_, effects);
+    if (gui_.take_close_request()) input_.close(window_);
     if (verification_) {
         const bool blur = rendered == dx11::FrameGuiResult::blurred;
         frame_statistics_ = {blur ? 4u : 1u, 0u, blur ? 1u : 0u};

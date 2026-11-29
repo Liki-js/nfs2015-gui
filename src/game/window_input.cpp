@@ -101,6 +101,10 @@ void WindowInput::enable(bool value) {
     }
 }
 
+void WindowInput::request_close(HWND window, UINT_PTR session) {
+    if (session && ready(window)) PostMessageW(window, attach_message_, close_message, static_cast<LPARAM>(session));
+}
+
 LRESULT CALLBACK WindowInput::attach_hook(int code, WPARAM wparam, LPARAM lparam) {
     auto* input = pending_.load(std::memory_order_acquire);
     if (code == HC_ACTION && input) {
@@ -139,12 +143,10 @@ LRESULT CALLBACK WindowInput::window_proc(HWND window, UINT message, WPARAM wpar
 
 void WindowInput::detach(HWND window) {
     ready_.store(false, std::memory_order_release);
-    open_.store(false, std::memory_order_release);
-    cancel(window);
+    close_menu(window);
     key_owners_.fill(KeyOwner::none);
     raw_keys_.clear();
     raw_keyboard_ = false;
-    tracking_mouse_ = false;
     RemoveWindowSubclass(window, window_proc, subclass_id);
     window_.store(nullptr, std::memory_order_release);
 }
@@ -152,8 +154,9 @@ void WindowInput::detach(HWND window) {
 LRESULT WindowInput::process(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
     if (message == attach_message_) {
         if (wparam == cancel_message && !enabled_.load(std::memory_order_acquire)) {
-            open_.store(false, std::memory_order_release);
-            cancel(window);
+            close_menu(window);
+        } else if (wparam == close_message && lparam && static_cast<UINT_PTR>(lparam) == menu_session()) {
+            close_menu(window);
         }
         return 0;
     }
@@ -168,22 +171,19 @@ LRESULT WindowInput::process(HWND window, UINT message, WPARAM wparam, LPARAM lp
     }
     case WM_KILLFOCUS:
         focused_ = false;
-        open_.store(false, std::memory_order_release);
-        cancel(window);
+        close_menu(window);
         key_owners_.fill(KeyOwner::none);
         raw_keys_.clear();
         raw_keyboard_ = false;
         push({Kind::focus});
         break;
     case WM_CANCELMODE:
-        open_.store(false, std::memory_order_release);
-        cancel(window);
+        close_menu(window);
         break;
     case WM_CAPTURECHANGED:
         if ((owns_capture_ || held_buttons_) && reinterpret_cast<HWND>(lparam) != window) {
             owns_capture_ = false;
-            open_.store(false, std::memory_order_release);
-            cancel(window);
+            close_menu(window);
         }
         break;
     case WM_KEYDOWN: case WM_KEYUP: case WM_SYSKEYDOWN: case WM_SYSKEYUP:
@@ -250,21 +250,16 @@ bool WindowInput::process_key(HWND window, UINT message, WPARAM key, LPARAM stat
 }
 
 bool WindowInput::process_mouse(HWND window, UINT message, WPARAM wparam, LPARAM client_position) {
-    if (message == WM_MOUSELEAVE) {
-        tracking_mouse_ = false;
-        if (open()) push({Kind::leave});
-        return false;
-    }
     if (!open()) return false;
     if (message == WM_MOUSEMOVE) {
-        if (!tracking_mouse_) {
-            TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, window, 0};
-            tracking_mouse_ = TrackMouseEvent(&track) != FALSE;
-        }
         position(client_position);
         return true;
     }
     if (message == WM_MOUSEWHEEL || message == WM_MOUSEHWHEEL) {
+        POINT point{GET_X_LPARAM(client_position), GET_Y_LPARAM(client_position)};
+        if (ScreenToClient(window, &point)) {
+            push({.kind=Kind::move, .x=static_cast<float>(point.x), .y=static_cast<float>(point.y)});
+        }
         const float delta = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA;
         push({.kind=Kind::wheel, .x=message == WM_MOUSEHWHEEL ? -delta : 0.0f,
               .y=message == WM_MOUSEWHEEL ? delta : 0.0f});
@@ -393,9 +388,9 @@ bool WindowInput::process_raw_mouse(HWND window, const RAWMOUSE& mouse) {
 }
 
 void WindowInput::toggle(HWND window) {
-    if (open()) {
-        open_.store(false, std::memory_order_release);
-        cancel(window);
+    const auto state = menu_state_.load(std::memory_order_relaxed);
+    if (state & 1u) {
+        close_menu(window);
         return;
     }
     POINT point{};
@@ -403,7 +398,13 @@ void WindowInput::toggle(HWND window) {
         push({.kind=Kind::move, .x=static_cast<float>(point.x), .y=static_cast<float>(point.y)});
     }
     start_mouse(window);
-    open_.store(true, std::memory_order_release);
+    menu_state_.store(state + 1, std::memory_order_release);
+}
+
+void WindowInput::close_menu(HWND window) {
+    const auto state = menu_state_.load(std::memory_order_relaxed);
+    if (state & 1u) menu_state_.store(state + 1, std::memory_order_release);
+    cancel(window);
 }
 
 void WindowInput::cancel(HWND window) {
@@ -456,6 +457,7 @@ void WindowInput::apply(ImGuiIO& io, gui::Gui& gui, HWND window, const RECT& cli
         std::copy_n(events_.begin(), count, events.begin());
         event_count_ = 0;
     }
+    bool native_pointer_action = false;
     for (std::size_t i = 0; i < count; ++i) {
         const auto& event = events[i];
         switch (event.kind) {
@@ -463,15 +465,19 @@ void WindowInput::apply(ImGuiIO& io, gui::Gui& gui, HWND window, const RECT& cli
             clear_input(io, gui);
             sampling_mouse_ = false;
             sampled_buttons_ = previously_held_ = 0;
+            native_pointer_action = false;
             break;
         case Kind::focus: io.AddFocusEvent(event.pressed); break;
         case Kind::move: io.AddMousePosEvent(event.x * scale_x, event.y * scale_y); break;
-        case Kind::leave: io.AddMousePosEvent(-FLT_MAX, -FLT_MAX); break;
         case Kind::button:
             sampled_buttons_ &= ~(1u << event.value);
             io.AddMouseButtonEvent(static_cast<int>(event.value), event.pressed);
+            native_pointer_action = true;
             break;
-        case Kind::wheel: io.AddMouseWheelEvent(event.x, event.y); break;
+        case Kind::wheel:
+            io.AddMouseWheelEvent(event.x, event.y);
+            native_pointer_action = true;
+            break;
         case Kind::key:
             io.AddKeyEvent(ImGuiMod_Ctrl, (event.modifiers & ctrl) != 0);
             io.AddKeyEvent(ImGuiMod_Shift, (event.modifiers & shift) != 0);
@@ -484,25 +490,33 @@ void WindowInput::apply(ImGuiIO& io, gui::Gui& gui, HWND window, const RECT& cli
         }
     }
     io.MouseDrawCursor = false;
-    if (open() && GetForegroundWindow() == window) sample_mouse(io, window, client, scale_x, scale_y);
+    if (open() && GetForegroundWindow() == window) {
+        // Native clicks and wheel events retain their own positions. Hover
+        // still follows the OS pointer if the game stops delivering moves.
+        sample_mouse(io, window, client, scale_x, scale_y, !native_pointer_action);
+    }
 }
 
-void WindowInput::sample_mouse(ImGuiIO& io, HWND window, const RECT& client, float scale_x, float scale_y) {
+void WindowInput::sample_mouse(ImGuiIO& io, HWND window, const RECT& client, float scale_x, float scale_y,
+                               bool sample_position) {
     POINT screen{};
     if (!GetCursorPos(&screen)) return;
     POINT point = screen;
     if (!ScreenToClient(window, &point)) return;
-    const bool over_client = PtInRect(&client, point) && WindowFromPoint(screen) == window;
+    const HWND hit = PtInRect(&client, point) ? WindowFromPoint(screen) : nullptr;
+    const bool over_client = hit && (hit == window || GetAncestor(hit, GA_ROOT) == window);
     const bool using_native_buttons = native_buttons_.load(std::memory_order_relaxed);
-    if (!using_native_buttons) {
-        if (over_client || sampled_buttons_) {
+    const auto update_position = [&] {
+        const bool dragging = std::ranges::any_of(io.MouseDown, [](bool down) { return down; });
+        if (over_client || sampled_buttons_ || dragging) {
             io.AddMousePosEvent(static_cast<float>(point.x) * scale_x, static_cast<float>(point.y) * scale_y);
         } else {
             io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
         }
-    }
+    };
+    if (sample_position) update_position();
     CURSORINFO cursor{sizeof(cursor)};
-    io.MouseDrawCursor = over_client && (!GetCursorInfo(&cursor) || (cursor.flags & CURSOR_SHOWING) == 0);
+    io.MouseDrawCursor = over_client && (!GetCursorInfo(&cursor) || !cursor.hCursor || (cursor.flags & CURSOR_SHOWING) == 0);
     if (using_native_buttons && !sampled_buttons_) return;
 
     // A game using a polled input API may have no mouse messages to dispatch.
@@ -520,6 +534,7 @@ void WindowInput::sample_mouse(ImGuiIO& io, HWND window, const RECT& client, flo
     previously_held_ &= physical;
     const unsigned allowed = over_client && !using_native_buttons ? ~0u : sampled_buttons_;
     const unsigned next = physical & ~previously_held_ & allowed;
+    if (!sample_position && next != sampled_buttons_) update_position();
     for (unsigned index = 0; index < std::size(buttons); ++index) {
         const unsigned bit = 1u << index;
         if ((next ^ sampled_buttons_) & bit) io.AddMouseButtonEvent(static_cast<int>(index), (next & bit) != 0);

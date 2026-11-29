@@ -20,7 +20,7 @@ struct Metrics {
     float track{6.5f}, thumb{7}, thumb_height{14}, slider{18};
     float popup_pad{10}, popup_gap{5}, popup_margin{8}, popup_row{27}, popup_radius{9};
     float picker_width{256}, picker_height{360}, picker_animated_height{477};
-    float accent_height{2.75f}, glow_height{6}, drag_width{39}, drag_height{33};
+    float accent_height{2.75f}, glow_height{6};
     float body_font{15}, value_font{13.5f}, secondary_font{13}, navigation_font{14.5f};
     float title_font{21}, section_font{15}, tooltip_font{13}, key_font{12};
 };

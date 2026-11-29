@@ -1,3 +1,4 @@
+#define IMGUI_DEFINE_MATH_OPERATORS
 #include "host.hpp"
 
 #include "gui/geometry.hpp"
@@ -491,11 +492,34 @@ void exercise_widgets(Host& host, Driver& driver, const std::filesystem::path& e
             ui.settings().opacity > 74 && ui.settings().opacity < 79 && ui.settings().animation_speed > 1.5f &&
             ui.settings().scale > 1.25f && ui.panel_rect().z - ui.panel_rect().x > initial_width,
             "Appearance controls did not update the settings and rendered layout");
+
+    ui.settings().scale = 0.88f;
+    driver.key(VK_INSERT);
+    driver.key(VK_INSERT);
+    constexpr unsigned cursor_x = 28, cursor_y = 28;
+    driver.move(static_cast<float>(cursor_x), static_cast<float>(cursor_y));
+    driver.frames(16, false);
+    require(ui.visible(), "Insert did not reopen the scaled menu");
+    const auto without_cursor = host.renderer().capture();
+    ImGui::GetIO().MouseDrawCursor = true;
+    driver.frames(2, false);
+    const auto with_cursor = host.renderer().capture();
+    ImGui::GetIO().MouseDrawCursor = false;
+    unsigned cursor_pixels = 0;
+    for (unsigned y = cursor_y; y < cursor_y + 20; ++y) {
+        for (unsigned x = cursor_x; x < cursor_x + 15; ++x) {
+            const auto pixel = (static_cast<std::size_t>(y) * with_cursor.width + x) * 4;
+            if (!std::equal(with_cursor.rgba.data() + pixel, with_cursor.rgba.data() + pixel + 3,
+                            without_cursor.rgba.data() + pixel)) ++cursor_pixels;
+        }
+    }
+    require(cursor_pixels >= 20, "Software mouse cursor disappeared below 100% interface scale");
+
     ui.settings() = appearance;
     driver.frames(5);
     report << "PASS Main / General, checkbox, button, combo keyboard/Escape, popup click isolation, two independent colors, "
               "HEX alpha, RGB/HSV, malformed drafts, whole-string shortcut/paste checks, restore, accent animation, "
-              "out-of-row release, numeric range and HSV gray-tone continuity.\n";
+              "out-of-row release, numeric range, HSV gray-tone continuity and software cursor below 100% scale.\n";
 }
 
 void exercise_theme(Host& host, Driver& driver, const std::filesystem::path& evidence, std::ostream& report) {
@@ -583,21 +607,55 @@ void exercise_theme(Host& host, Driver& driver, const std::filesystem::path& evi
 void exercise_input_and_layout(Host& host, Driver& driver, const std::filesystem::path& evidence, std::ostream& report) {
     auto& ui = host.ui();
     const auto hwnd = host.window();
-    const auto grip = driver.bounds("Move menu");
-    const float from_x = (grip.min.x + grip.max.x) * 0.5f;
-    const float from_y = (grip.min.y + grip.max.y) * 0.5f;
     const auto original_panel = ui.panel_rect();
-    driver.move(from_x, from_y);
-    driver.frames();
-    driver.down(from_x, from_y);
-    driver.frames();
-    driver.move(from_x + 102, from_y + 37, MK_LBUTTON);
-    driver.up(from_x + 102, from_y + 37);
-    driver.frames(3);
-    require(std::abs(ui.panel_rect().x - original_panel.x - 102) <= 1 &&
-            std::abs(ui.panel_rect().y - original_panel.y - 37) <= 1,
-            "Dragging lost its final position when move and release arrived together");
-    driver.key(VK_HOME);
+    const auto main_tab = driver.bounds("Main");
+    const std::array<ImVec2, 4> empty_points{{
+        {original_panel.x + 280, original_panel.y + 5},
+        {main_tab.max.x + 40, (main_tab.min.y + main_tab.max.y) * 0.5f},
+        {original_panel.x + 60, original_panel.y + 175},
+        {original_panel.x + 400, original_panel.y + 55},
+    }};
+    const auto press = [&](ImVec2 point) {
+        driver.move(point.x, point.y);
+        driver.frames();
+        driver.down(point.x, point.y);
+        driver.frames();
+    };
+    const auto drag = [&](ImVec2 start, ImVec2 end, bool send_move) {
+        press(start);
+        if (send_move) driver.move(end.x, end.y, MK_LBUTTON);
+        driver.up(end.x, end.y);
+        driver.frames(3);
+    };
+    const auto stayed_centered = [&] {
+        return ui.panel_rect().x == original_panel.x && ui.panel_rect().y == original_panel.y;
+    };
+    driver.click(empty_points[1].x, empty_points[1].y);
+    require(ui.settings().position_x == 0.5f && ui.settings().position_y == 0.5f && stayed_centered(),
+            "A background click without movement changed the saved position");
+    for (std::size_t i = 0; i < empty_points.size(); ++i) {
+        const auto start = empty_points[i];
+        drag(start, start + ImVec2(102, 37), i % 2 == 0);
+        require(std::abs(ui.panel_rect().x - original_panel.x - 102) <= 1 &&
+                std::abs(ui.panel_rect().y - original_panel.y - 37) <= 1,
+                std::format("Dragging blank area {} lost the final pointer position", i));
+        driver.key(VK_HOME);
+        require(stayed_centered(), "Home did not restore the center after a background drag");
+    }
+
+    const auto slider = driver.bounds("Test float slider");
+    const float slider_y = (slider.min.y + slider.max.y) * 0.5f;
+    drag({slider.min.x, slider_y}, {slider.max.x - 3, slider_y}, true);
+    require(ui.preview().test_float > 95 && stayed_centered(), "A slider drag moved the menu or lost its value");
+    const bool checked = ui.preview().checkbox;
+    for (const auto* label : {"Test checkbox", "Main", "General", "Test combo box", "Close menu"}) {
+        const auto item = driver.bounds(label);
+        drag((item.min + item.max) * 0.5f, empty_points[1], true);
+        require(stayed_centered() && ui.visible() && !driver.popup() && ui.preview().checkbox == checked,
+                std::format("A drag starting on {} moved the menu or activated the control", label));
+    }
+
+    const auto [from_x, from_y] = empty_points[2];
     driver.move(from_x, from_y);
     driver.frames();
     driver.down(from_x, from_y);
@@ -613,6 +671,21 @@ void exercise_input_and_layout(Host& host, Driver& driver, const std::filesystem
     SendMessageW(hwnd, WM_SETFOCUS, 0, 0);
     driver.key(VK_HOME);
     require(ui.settings().position_x == 0.5f && ui.settings().position_y == 0.5f, "Home did not center the menu");
+
+    driver.click("Edit accent color");
+    driver.frames(12);
+    require(driver.popup(), "Accent popup did not open before mouse close");
+    const auto close = driver.bounds("Close menu");
+    driver.move((close.min.x + close.max.x) * 0.5f, (close.min.y + close.max.y) * 0.5f);
+    driver.frames(24);
+    host.renderer().capture().save(evidence / "close-hover.png");
+    driver.click("Close menu");
+    driver.frames(13);
+    require(!ui.visible() && !ui.needs_blur() && !driver.popup() && GetCapture() != hwnd,
+            "The close button left the menu, popup, mouse capture or blur active");
+    driver.key(VK_INSERT);
+    driver.frames(12);
+    require(ui.visible() && stayed_centered(), "Insert could not reopen the menu after a mouse close");
 
     driver.click("Edit accent color");
     driver.frames(12);
@@ -724,7 +797,8 @@ void exercise_input_and_layout(Host& host, Driver& driver, const std::filesystem
     require(!retained || *retained == 0, "The retired D3D11 device retained application graphics objects");
     require(ui.preview().selection == selection && ui.needs_blur(), "Recreated graphics did not preserve model or blur");
     require(host.renderer().verify_context_restore(ui), "Recreated graphics lost blur support or context isolation");
-    report << "PASS Drag clamp, batched final movement and Home, focus/capture-loss cancellation, held Insert, popup interruption, "
+    report << "PASS Empty header, sidebar and content drags with batched or release-only final movement, widget isolation, "
+              "drag clamp, Home, focus/capture-loss cancellation, mouse close with a popup open, Insert to reopen, held Insert, "
               "1280x720 / 1920x1080 / 2560x1440 / 3840x2160 swap-chain sizes, synthetic 150%/200% DPI, "
               "scrolling, clipped popup dismissal, corner bounds, minimize/restore notifications, borderless round trip "
               "and explicit device recreation.\n";

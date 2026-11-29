@@ -10,8 +10,14 @@
 #include <cmath>
 #include <cstdio>
 #include <span>
+#include <utility>
 
 namespace nfs::gui {
+namespace {
+
+constexpr char panel_window[] = "##NFS_GUI";
+
+} // namespace
 
 void Gui::init(const std::filesystem::path& fonts, Log& log) {
     auto& io = ImGui::GetIO();
@@ -29,9 +35,29 @@ void Gui::configure(ImVec2 display_size, float dpi_scale) {
 }
 
 void Gui::begin_frame(float seconds, bool reduced_motion) {
+    const auto* moving = GImGui->MovingWindow;
+    const bool moving_panel = moving && moving->RootWindow == ImGui::FindWindowByName(panel_window);
+    const bool track_drag = moving_panel && visible_ && !cancel_pending_ && !recenter_pending_;
+    if (!track_drag) {
+        drag_.reset();
+        if (moving_panel) {
+            ImGui::StopMouseMovingWindow();
+            ImGui::ClearActiveID();
+        }
+    } else if (!drag_) {
+        drag_ = Drag{{settings_.position_x, settings_.position_y}, ImGui::GetIO().MouseClickedPos[ImGuiMouseButton_Left]};
+    }
+    recenter_pending_ = false;
+
+    ImGui::NewFrame();
+    // ImGui ends the move on release. Keep that frame's pointer position too.
+    const auto& io = ImGui::GetIO();
+    if (drag_ && (io.MouseDown[ImGuiMouseButton_Left] || ImGui::IsMouseReleased(ImGuiMouseButton_Left)) &&
+        ImGui::IsMousePosValid(&io.MousePos)) {
+        drag_->offset = io.MousePos - drag_->pointer;
+    }
     if (cancel_pending_) {
         cancel_pending_ = false;
-        dragging_ = false;
         editing_scale_ = false;
         ImGui::ClearActiveID();
         if (!GImGui->OpenPopupStack.empty()) ImGui::ClosePopupToLevel(0, false);
@@ -59,9 +85,17 @@ void Gui::hide_immediately() {
     panel_ = {};
 }
 
-void Gui::cancel_input() { cancel_pending_ = true; }
+bool Gui::take_close_request() { return std::exchange(close_requested_, false); }
 
-void Gui::center() { settings_.position_x = settings_.position_y = 0.5f; }
+void Gui::cancel_input() {
+    cancel_pending_ = true;
+    close_requested_ = false;
+}
+
+void Gui::center() {
+    settings_.position_x = settings_.position_y = 0.5f;
+    recenter_pending_ = true;
+}
 
 bool Gui::needs_blur() const {
     return visibility_.value() > 0.002f && settings_.blur > 0.0f && settings_.opacity < 100.0f;
@@ -159,6 +193,10 @@ void Gui::draw(ImTextureID blurred_scene, bool effects) {
                       std::max(1.0f, display_size_.y - margin * 2.0f));
     const ImVec2 size(std::min(room.x, t.px(t.m.width)), std::min(room.y, t.px(t.m.height)));
     const ImVec2 travel = room - size;
+    if (drag_) {
+        if (travel.x > 0.0f) settings_.position_x = std::clamp(drag_->origin.x + drag_->offset.x / travel.x, 0.0f, 1.0f);
+        if (travel.y > 0.0f) settings_.position_y = std::clamp(drag_->origin.y + drag_->offset.y / travel.y, 0.0f, 1.0f);
+    }
     const ImVec2 fixed{
         std::floor(margin + settings_.position_x * travel.x),
         std::floor(margin + settings_.position_y * travel.y)};
@@ -169,11 +207,11 @@ void Gui::draw(ImTextureID blurred_scene, bool effects) {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
     ImGui::SetNextWindowPos(pos);
     ImGui::SetNextWindowSize(size);
-    ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
         ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus;
     if (!visible_) flags |= ImGuiWindowFlags_NoInputs;
-    const bool available = ImGui::Begin("##NFS_GUI", nullptr, flags);
+    const bool available = ImGui::Begin(panel_window, nullptr, flags);
     ImGui::PopStyleVar();
     if (available) {
         struct Page { const char* label; void (Gui::*draw)(Widgets&); };
@@ -188,8 +226,9 @@ void Gui::draw(ImTextureID blurred_scene, bool effects) {
         ImGui::SetCursorScreenPos(pos + ImVec2(t.px(t.m.header_x), t.px(t.m.header_y)));
         const ImGuiWindowFlags child_flags = ImGuiWindowFlags_NoBackground |
             (visible_ ? ImGuiWindowFlags_None : ImGuiWindowFlags_NoInputs);
+        const float close_size = t.px(t.m.nav_row);
         const bool nav_visible = ImGui::BeginChild("##categories",
-            {size.x - t.px(t.m.drag_width + t.m.header_x * 2), t.px(t.m.nav_row + t.m.gap)},
+            {std::max(1.0f, size.x - close_size - t.px(t.m.header_x * 2 + t.m.gap)), t.px(t.m.nav_row + t.m.gap)},
             ImGuiChildFlags_None, child_flags | ImGuiWindowFlags_HorizontalScrollbar);
         if (nav_visible) {
             t.push_text(TextRole::navigation);
@@ -216,35 +255,22 @@ void Gui::draw(ImTextureID blurred_scene, bool effects) {
         }
         ImGui::EndChild();
 
-        ImGui::SetCursorScreenPos({pos.x + size.x - t.px(t.m.header_x + t.m.drag_width), pos.y + t.px(t.m.header_y)});
-        ImGui::InvisibleButton("##move", {t.px(t.m.drag_width), t.px(t.m.drag_height)});
-        widgets.observe("Move menu");
-        const auto& io = ImGui::GetIO();
-        if (ImGui::IsItemActivated()) {
-            dragging_ = true;
-            drag_start_ = io.MouseClickedPos[ImGuiMouseButton_Left];
-            drag_origin_ = {settings_.position_x, settings_.position_y};
-        }
-        if (dragging_) {
-            if (ImGui::IsMousePosValid(&io.MousePos)) {
-                const auto offset = io.MousePos - drag_start_;
-                if (travel.x > 0) settings_.position_x = std::clamp(drag_origin_.x + offset.x / travel.x, 0.0f, 1.0f);
-                if (travel.y > 0) settings_.position_y = std::clamp(drag_origin_.y + offset.y / travel.y, 0.0f, 1.0f);
-            }
-            if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) dragging_ = false;
-        }
-        const bool moving = dragging_;
-        const auto grip = (ImGui::GetItemRectMin() + ImGui::GetItemRectMax()) * 0.5f;
-        const Rgba grip_color = ImGui::IsItemHovered() || moving ? t.p.text : t.p.subdued;
-        for (int y = -1; y <= 1; ++y) {
-            for (int column = -1; column <= 1; column += 2) {
-                ImGui::GetWindowDrawList()->AddCircleFilled(
-                    grip + ImVec2(t.px(static_cast<float>(column) * 2), t.px(static_cast<float>(y) * 4)),
-                    t.px(1.0f), t.ink(grip_color), 8);
-            }
-        }
-        if (ImGui::IsItemHovered() || moving) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
-        if (!moving) widgets.tooltip("Drag to move. Home to center.");
+        ImGui::SetCursorScreenPos({pos.x + size.x - t.px(t.m.header_x) - close_size, pos.y + t.px(t.m.header_y)});
+        // The close button is available next to a non-modal menu popup.
+        ImGui::PushItemFlag(ImGuiItemFlags_NoWindowHoverableCheck, true);
+        close_requested_ |= ImGui::InvisibleButton("Close menu", {close_size, close_size}, ImGuiButtonFlags_EnableNav);
+        ImGui::PopItemFlag();
+        widgets.observe("Close menu");
+        const bool hovered = ImGui::IsItemHovered(), held = ImGui::IsItemActive();
+        const auto min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
+        auto& draw = *ImGui::GetWindowDrawList();
+        if (hovered || held) draw.AddRectFilled(min, max, t.ink(held ? t.p.pressed : t.p.hover), t.px(t.m.field_radius));
+        const auto center = (min + max) * 0.5f;
+        const float radius = t.px(4.5f), stroke = t.px(1.5f);
+        const auto ink = t.ink(hovered || held ? t.p.text : t.p.secondary);
+        draw.AddLine(center - ImVec2(radius, radius), center + ImVec2(radius, radius), ink, stroke);
+        draw.AddLine(center - ImVec2(radius, -radius), center + ImVec2(radius, -radius), ink, stroke);
+        widgets.tooltip("Close menu");
 
         ImGui::SetCursorScreenPos(pos + ImVec2(t.px(t.m.nav_pad), header + t.px(t.m.sidebar_top)));
         const bool side_visible = ImGui::BeginChild("##subcategories",

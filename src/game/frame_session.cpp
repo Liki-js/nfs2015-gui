@@ -147,7 +147,8 @@ void FrameSession::release_device() noexcept {
 }
 
 void FrameSession::render(IDXGISwapChain& chain, HWND window, WindowInput& input) {
-    const bool open = input.open();
+    const auto menu_session = input.menu_session();
+    const bool open = menu_session != 0;
     if (!open && !active()) return;
     RECT client{};
     if (IsIconic(window) || !GetClientRect(window, &client) || client.right <= 0 || client.bottom <= 0) return;
@@ -188,7 +189,6 @@ void FrameSession::render(IDXGISwapChain& chain, HWND window, WindowInput& input
         throw std::runtime_error("The game's immediate context is no longer protected");
     }
     ImGui_ImplDX11_NewFrame();
-    ImGui::NewFrame();
     gui_.begin_frame(io.DeltaTime, false);
     if (!active()) {
         ImGui::EndFrame();
@@ -209,6 +209,7 @@ void FrameSession::render(IDXGISwapChain& chain, HWND window, WindowInput& input
         throw std::runtime_error("The current render target was rejected by FrameGui");
     }
     input.wants_text(open && io.WantTextInput);
+    if (gui_.take_close_request()) input.request_close(window, menu_session);
     const double ms = std::chrono::duration<double, std::milli>(Clock::now() - started).count();
     if (!frames_) log_.info(std::format("First GUI frame written on tid={} blur={} cpu_ms={:.3f}",
         GetCurrentThreadId(), result == dx11::FrameGuiResult::blurred, ms));

@@ -67,6 +67,8 @@ void Theme::update(float scale) {
     style.HoverFlagsForTooltipMouse = ImGuiHoveredFlags_Stationary | ImGuiHoveredFlags_DelayNormal;
     style.DisabledAlpha = 0.55f;
     style.ScaleAllSizes(scale);
+    // ImGui truncates scaled sizes, which would hide the software cursor below 100%.
+    style.MouseCursorScale = std::max(1.0f, style.MouseCursorScale);
 
     auto* colors = style.Colors;
     colors[ImGuiCol_Text] = vector(p.text);

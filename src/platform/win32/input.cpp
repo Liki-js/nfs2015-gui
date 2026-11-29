@@ -32,6 +32,11 @@ void Input::ready(HWND window) {
     focused_ = GetFocus() == window;
 }
 
+void Input::close(HWND window) {
+    gui_.set_visible(false);
+    release(window);
+}
+
 void Input::release(HWND window) {
     auto& io = ImGui::GetIO();
     io.ClearEventsQueue();
@@ -74,8 +79,8 @@ std::optional<LRESULT> Input::process(HWND window, UINT message, WPARAM wparam, 
             if (initial_down) {
                 consuming_hotkey_ = GetKeyState(VK_SHIFT) >= 0 && GetKeyState(VK_CONTROL) >= 0;
                 if (consuming_hotkey_) {
-                    gui_.toggle();
-                    if (!gui_.visible()) release(window);
+                    if (gui_.visible()) close(window);
+                    else gui_.set_visible(true);
                 }
             }
             if (consuming_hotkey_) {

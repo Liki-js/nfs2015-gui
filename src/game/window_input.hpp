@@ -19,14 +19,17 @@ public:
     [[nodiscard]] bool ready(HWND window) const {
         return window_.load(std::memory_order_acquire) == window && ready_.load(std::memory_order_acquire);
     }
-    [[nodiscard]] bool open() const {
-        return enabled_.load(std::memory_order_acquire) && open_.load(std::memory_order_acquire);
+    [[nodiscard]] UINT_PTR menu_session() const {
+        const auto state = menu_state_.load(std::memory_order_acquire);
+        return (state & 1u) && enabled_.load(std::memory_order_acquire) ? state : 0;
     }
+    [[nodiscard]] bool open() const { return menu_session() != 0; }
+    void request_close(HWND window, UINT_PTR session);
     void apply(ImGuiIO& io, gui::Gui& gui, HWND window, const RECT& client);
     void wants_text(bool value) { wants_text_.store(value, std::memory_order_relaxed); }
 
 private:
-    enum class Kind { reset, focus, move, leave, button, wheel, key, text, center };
+    enum class Kind { reset, focus, move, button, wheel, key, text, center };
     enum class KeyOwner : unsigned char { none, game, menu, shortcut };
     struct Event {
         Kind kind;
@@ -50,17 +53,18 @@ private:
     void refresh_raw_devices(HWND window);
     void start_mouse(HWND window);
     void toggle(HWND window);
+    void close_menu(HWND window);
     void cancel(HWND window);
     void detach(HWND window);
     void position(LPARAM client_position);
     void push(Event event);
-    void sample_mouse(ImGuiIO& io, HWND window, const RECT& client, float scale_x, float scale_y);
+    void sample_mouse(ImGuiIO& io, HWND window, const RECT& client, float scale_x, float scale_y, bool sample_position);
 
     static std::atomic<WindowInput*> pending_;
     static std::atomic<WindowInput*> mouse_owner_;
     static constexpr UINT_PTR subclass_id = 1;
     static constexpr std::size_t queue_capacity = 256;
-    static constexpr WPARAM install_message = 0, cancel_message = 1, detach_message = 2;
+    static constexpr WPARAM install_message = 0, cancel_message = 1, detach_message = 2, close_message = 3;
 
     const UINT attach_message_;
     const WPARAM menu_key_;
@@ -68,7 +72,8 @@ private:
     std::atomic<HHOOK> hook_{};
     std::atomic_bool ready_{};
     std::atomic_bool enabled_{};
-    std::atomic_bool open_{};
+    // Odd when open. Only the window thread advances this counter.
+    std::atomic<UINT_PTR> menu_state_{};
     std::atomic_bool wants_text_{};
     std::mutex events_mutex_;
     std::array<Event, queue_capacity> events_;
@@ -80,7 +85,6 @@ private:
     RawKeyboard raw_keys_;
     std::array<BYTE, 256> held_at_open_{};
     unsigned held_buttons_{};
-    bool tracking_mouse_{};
     bool owns_capture_{};
     bool focused_{};
     HHOOK mouse_hook_{};

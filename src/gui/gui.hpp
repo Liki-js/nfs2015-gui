@@ -3,6 +3,8 @@
 #include "core/settings.hpp"
 #include "gui/widgets.hpp"
 
+#include <optional>
+
 namespace nfs::gui {
 
 struct PreviewState {
@@ -20,8 +22,10 @@ public:
     explicit Gui(Settings settings = {}) : settings_(settings) {}
     void init(const std::filesystem::path& fonts, Log& log);
     void configure(ImVec2 display_size, float dpi_scale);
+    // Starts the ImGui frame after the caller has fed input and prepared its renderer.
     void begin_frame(float seconds, bool reduced_motion);
     void draw(ImTextureID blurred_scene = ImTextureID_Invalid, bool effects = true);
+    [[nodiscard]] bool take_close_request();
     void toggle();
     void set_visible(bool visible);
     void hide_immediately();
@@ -39,6 +43,12 @@ public:
     [[nodiscard]] ImVec4 panel_rect() const { return panel_; }
 
 private:
+    struct Drag {
+        ImVec2 origin;
+        ImVec2 pointer;
+        ImVec2 offset{};
+    };
+
     void draw_chrome(ImVec2 min, ImVec2 max, ImTextureID blurred_scene, bool effects) const;
     void draw_general(Widgets& widgets);
     void draw_hotkey(ImVec2 position, bool outline) const;
@@ -54,13 +64,14 @@ private:
     WidgetObserver observer_;
     ImGuiID content_scrollbar_{};
     ImVec2 display_size_{};
-    ImVec2 drag_start_{}, drag_origin_{};
+    std::optional<Drag> drag_;
     ImVec4 panel_{};
     float scale_edit_{1.0f};
     std::size_t category_{}, page_{};
     bool visible_{true};
     bool cancel_pending_{};
-    bool dragging_{};
+    bool recenter_pending_{};
+    bool close_requested_{};
     bool editing_scale_{};
 };
 

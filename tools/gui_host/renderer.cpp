@@ -1,6 +1,7 @@
 #include "renderer.hpp"
 
 #include "core/log.hpp"
+#include "gui/gui.hpp"
 #include "shaders.hpp"
 
 #include <d3dcompiler.h>
@@ -260,7 +261,7 @@ bool Renderer::verify_context_restore(gui::Gui& gui) {
     context_->SetPredication(predicate.Get(), TRUE);
 
     ImGui_ImplDX11_NewFrame();
-    ImGui::NewFrame();
+    gui.begin_frame(ImGui::GetIO().DeltaTime, false);
     const bool rendered = draw_gui(gui, false) == dx11::FrameGuiResult::blurred;
 
     UINT count = 1;

@@ -12,6 +12,7 @@ class Input {
 public:
     explicit Input(gui::Gui& gui) : gui_(gui) {}
     void ready(HWND window);
+    void close(HWND window);
     std::optional<LRESULT> process(HWND window, UINT message, WPARAM wparam, LPARAM lparam,
                                    bool handle_local_hotkey = true);
 

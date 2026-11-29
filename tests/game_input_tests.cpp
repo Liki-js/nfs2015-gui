@@ -3,6 +3,7 @@
 #include <array>
 #include <iostream>
 #include <stdexcept>
+#include <thread>
 
 namespace {
 
@@ -153,6 +154,54 @@ void keyboard_routes(bool queued) {
         "After regaining focus the game did not receive a fresh key pair");
 }
 
+void mouse_close_routes() {
+    nfs::game::WindowInput input(VK_INSERT);
+    GameKeys keys;
+    const GameWindow game(keys);
+    input.enable(true);
+    require(input.attach(game.hwnd) && input.ready(game.hwnd), "Could not attach the mouse-close test window");
+    SendMessageW(game.hwnd, WM_SETFOCUS, 0, 0);
+    const auto toggle = [&] {
+        SendMessageW(game.hwnd, WM_KEYDOWN, VK_INSERT, 1);
+        SendMessageW(game.hwnd, WM_KEYUP, VK_INSERT, released | 1);
+    };
+    const auto dispatch_posted = [&] {
+        MSG message{};
+        require(PeekMessageW(&message, game.hwnd, 0, 0, PM_REMOVE) != FALSE, "The window received no close request");
+        do {
+            DispatchMessageW(&message);
+        } while (PeekMessageW(&message, game.hwnd, 0, 0, PM_REMOVE));
+    };
+
+    SendMessageW(game.hwnd, WM_KEYDOWN, 'W', 1);
+    toggle();
+    const auto first = input.menu_session();
+    require(first != 0, "Insert did not open the initial menu");
+    input.request_close(game.hwnd, first);
+    toggle();
+    toggle();
+    const auto second = input.menu_session();
+    require(second != 0 && second != first, "Reopening did not start a new menu session");
+    dispatch_posted();
+    require(input.menu_session() == second, "A delayed mouse close affected a reopened menu");
+
+    SendMessageW(game.hwnd, WM_KEYDOWN, 'A', 1);
+    std::thread requester([&] {
+        input.request_close(game.hwnd, second);
+        input.request_close(game.hwnd, second);
+    });
+    requester.join();
+    require(input.open(), "The render thread directly changed window-owned capture");
+    dispatch_posted();
+    require(!input.open(), "The active menu did not close, or a duplicate close reopened it");
+    SendMessageW(game.hwnd, WM_KEYUP, 'W', released | 1);
+    SendMessageW(game.hwnd, WM_KEYUP, 'A', released | 1);
+    require(!keys.legacy['W'].down && keys.legacy['W'].releases == 1 && keys.legacy['A'].releases == 0,
+            "Mouse close changed the routing of a held gameplay or menu key");
+    toggle();
+    require(input.open(), "Insert could not reopen the menu after mouse close");
+}
+
 void raw_keyboard_routes() {
     nfs::game::RawKeyboard input;
     int first_keyboard{}, second_keyboard{};
@@ -220,6 +269,7 @@ int main() {
         require(RegisterClassW(&win_class) != 0, "Could not register Win32 input test window class");
         keyboard_routes(false);
         keyboard_routes(true);
+        mouse_close_routes();
         raw_keyboard_routes();
         std::cout << "Game and GUI kept their own keyboard sequences.\n";
         return 0;

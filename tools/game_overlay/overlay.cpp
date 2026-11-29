@@ -168,6 +168,7 @@ void Overlay::step(bool present) {
     try {
         render(target, *geometry, present);
         ++frames_;
+        if (gui_.take_close_request()) hide(true);
     } catch (const HResultError& error) {
         if (error.code() != DXGI_ERROR_DEVICE_RESET && error.code() != DXGI_ERROR_DEVICE_REMOVED) throw;
         const auto now = GetTickCount64();
@@ -190,7 +191,6 @@ void Overlay::render(HWND target, const WindowGeometry& geometry, bool present) 
     auto& io = ImGui::GetIO();
     const auto dpi = GetDpiForWindow(window_);
     gui_.configure(io.DisplaySize, static_cast<float>(dpi ? dpi : 96u) / 96.0f);
-    ImGui::NewFrame();
     gui_.begin_frame(io.DeltaTime, reduced_motion_);
     gui_.draw(blur ? reinterpret_cast<ImTextureID>(blur) : ImTextureID_Invalid);
     ImGui::Render();
