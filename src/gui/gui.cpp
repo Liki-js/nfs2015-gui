@@ -245,8 +245,9 @@ void Gui::draw(ImTextureID blurred_scene, bool effects) {
     if (available) {
         struct Page { const char* label; void (Gui::*draw)(Widgets&); };
         struct Category { const char* label; NavIcon icon; std::span<const Page> pages; };
-        static constexpr Page main_pages[] = {{"General", &Gui::draw_general}};
-        static constexpr Category categories[] = {{"Main", NavIcon::grid, main_pages}};
+        static constexpr Page main_pages[] = {{"General", &Gui::draw_general}, {"Statistics", &Gui::draw_frame_rate}};
+        const auto main_count = frame_rate_ ? std::size(main_pages) : std::size_t{1};
+        const Category categories[] = {{"Main", NavIcon::grid, std::span(main_pages).first(main_count)}};
 
         Widgets widgets(t, animations_, observer_);
         const float header = t.px(t.m.header);

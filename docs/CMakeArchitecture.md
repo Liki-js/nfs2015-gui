@@ -7,32 +7,52 @@ Internal ASI — целевая реализация. Test Host использу
 | Цель | Назначение | PUBLIC | PRIVATE |
 | --- | --- | --- | --- |
 | `nfs_core` | Цвет, геометрия, анимационная математика | — | — |
+| `nfs_frame_rate` | Контракт источника, измерение и расчёт FPS | — | — |
 | `nfs_settings` | Модель, валидация и кодек INI | `nfs_core` | — |
 | `nfs_settings_win32` | Local AppData, чтение и атомарная замена INI | `nfs_settings` | — |
 | `nfs_log_win32` | Файловый журнал, вывод Win32 и ошибки HRESULT | — | — |
 | `nfs_imgui` | Ядро Dear ImGui | — | — |
 | `nfs_imgui_win32`, `nfs_imgui_dx11` | Платформенный и графический бэкенды | `nfs_imgui` | — |
-| `nfs_ui` | Тема, компоновка и виджеты | `nfs_core`, `nfs_settings`, `nfs_imgui` | `nfs_log_win32` |
+| `nfs_ui` | Тема, компоновка и страницы | `nfs_core`, `nfs_settings`, `nfs_imgui`, `nfs_frame_rate` | `nfs_log_win32` |
 | `nfs_platform_win32` | Оконный ввод Test Host | — | `nfs_ui`, `nfs_imgui_win32` |
 | `nfs_renderer_dx11` | Полноэкранные проходы, поверхности и GPU blur | — | `nfs_log_win32` |
 | `nfs_frame_gui_dx11` | Внутрикадровая отрисовка FrameGui | `nfs_renderer_dx11` | `nfs_ui`, `nfs_imgui_dx11`, `nfs_log_win32` |
 | `nfs_min_hook` | MinHook для игровой интеграции | — | — |
-| `nfs_gui_host_code` | Окно, синтетическая сцена и проверки стенда | — | `nfs_ui`, `nfs_settings_win32`, `nfs_log_win32`, `nfs_platform_win32`, `nfs_frame_gui_dx11`, оба бэкенда ImGui |
+| `nfs_gui_host_code` | Окно, синтетическая сцена и проверки стенда | — | `nfs_ui`, `nfs_frame_rate`, `nfs_settings_win32`, `nfs_log_win32`, `nfs_platform_win32`, `nfs_frame_gui_dx11`, оба бэкенда ImGui |
 | `nfs_gui_host`, `gui_asi_module` | Test Host и его отдельная версия для стенда ASI Loader | — | `nfs_gui_host_code` |
-| `nfs_game_asi` | Запуск ASI, FrameSession, игровой ввод и жизненный цикл swap chain | — | `nfs_ui`, `nfs_settings_win32`, `nfs_log_win32`, `nfs_frame_gui_dx11`, оба бэкенда ImGui, `nfs_min_hook` |
+| `nfs_game_asi` | Запуск ASI, FrameSession, игровой ввод и жизненный цикл swap chain | — | `nfs_ui`, `nfs_frame_rate`, `nfs_settings_win32`, `nfs_log_win32`, `nfs_frame_gui_dx11`, оба бэкенда ImGui, `nfs_min_hook` |
 
 FrameGui работает с D3D11.1. FrameSession принадлежит игровой интеграции. Заголовки проекта доступны через каталог соответствующей цели. Ядро и каждый бэкенд ImGui экспортируют свой набор заголовков.
 
 Архивная цель `nfs_game_overlay` подключается только при `NFS_GUI_BUILD_EXTERNAL_OVERLAY=ON`. Её зависимости и правило установки заданы в собственном CMake-каталоге. Разработка оверлея заморожена. [CMake-цель External Overlay](../tools/game_overlay/CMakeLists.txt)
 
+## Измерение FPS
+
+`FrameRate` читает снимок источника и отдаёт GUI одно из пяти состояний. Число FPS есть только в варианте `AvailableFrameRate`.
+
+| Состояние | Когда используется |
+| --- | --- |
+| Waiting | Формируется первый полный замер после начала или возобновления измерения. |
+| Available | Есть актуальный замер, по которому рассчитано значение FPS. |
+| Unavailable | Измерение временно прервано или сессия завершилась. |
+| Stale | Последнему пригодному снимку исполнилось две секунды. Страница ожидает новый полный замер. |
+| Error | Источник сообщил об ошибке, вернул некорректный снимок или выбросил исключение C++. |
+
+В Internal ASI владелец измерения — поток `Present` выбранного swap chain. `Runtime` сериализует запись, чтение и смену владельца существующим `graphics_` с `try_lock`. В Test Host источник и окно обслуживает один поток. Источник сразу отдаёт копию согласованного снимка. `FrameSession` и Test Host вычисляют значение и передают копию в `Gui` до вызова `FrameGui`. Страница рисует из этой копии и обходится без обращений к источнику, синхронизации и ожиданий. Владение копией принадлежит `Gui` до её замены при следующей отрисовке. [Контракт источника](../src/features/frame_rate/frame_rate.hpp) · [Представление FPS](../src/features/frame_rate/frame_rate_reading.hpp) · [Графическая граница](../src/game/frame_session.cpp)
+
+Сессия FPS соответствует привязке цепочки и потока. `Runtime` выдаёт принятому `Present` идентификатор текущей сессии и сверяет его после возврата. При смене цепочки, остановке из-за конфликта потоков или потере устройства сессия завершается, накопленное измерение очищается. Запоздавшие результаты старого идентификатора отбрасываются. Новая привязка начинает новый замер. Закрытие меню оставляет измерение активным. При завершении процесса срок жизни источника и копий заканчивается вместе с процессом. [Привязка в ASI](../src/game/entry.cpp)
+
+Test Host в обычном запуске измеряет свою цепочку. В автоматизированном прогоне он подаёт снимки с заданными данными и имитирует исключение источника. Проверка подтверждает доступность General и восстановление Statistics. [Проверка страницы](../tools/gui_host/verification.cpp)
+
 ## Проверки
 
 - `gui.core` тестирует вычисления и INI-кодек в памяти с `nfs_core` и `nfs_settings`.
+- `feature.frame_rate` проверяет расчёт, устаревание, ошибки источника и отбрасывание запоздавших результатов завершённой сессии.
 - `settings.storage` проверяет Win32-хранилище, CRLF и сохранность старого файла при отказе атомарной замены.
 - `game.keyboard` проверяет игровой ввод с Win32-бэкендом. DX11-бэкенда и рендерера в его линковке нет.
 - `gui.dx11` и `gui.dx11-fallback` проверяют общий проход и интерфейс в Test Host. Запуск ASI в `NFS16.exe` проверяет игровую интеграцию.
 - [Architecture.cmake](../cmake/Architecture.cmake) проверяет прямые связи, link interface и отсутствие общего include-каталога `src` при конфигурации.
-- Windows CI собирает Internal ASI и Test Host в Release и запускает три теста без графического устройства. Скрипт проверки сверяет итоговые библиотеки тестов через CMake File API, включая транзитивную линковку. [Windows CI](../.github/workflows/windows.yml) · [VerifyTestLinks.ps1](../cmake/VerifyTestLinks.ps1)
+- Windows CI собирает Internal ASI и Test Host в Release и запускает четыре теста без графического устройства. Скрипт проверки сверяет итоговые библиотеки тестов через CMake File API, включая транзитивную линковку. [Windows CI](../.github/workflows/windows.yml) · [VerifyTestLinks.ps1](../cmake/VerifyTestLinks.ps1)
 
 Полный граф текущей конфигурации можно получить с системными библиотеками и тестовыми целями.
 

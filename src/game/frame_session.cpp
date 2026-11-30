@@ -46,11 +46,12 @@ bool uses_sdr_target(const D3D11_TEXTURE2D_DESC& target) {
 } // namespace
 
 FrameSession::FrameSession(Log& log, std::filesystem::path fonts, std::filesystem::path settings_path,
-                           LoadSettingsResult settings)
+                           LoadSettingsResult settings, const features::FrameRate& frame_rate)
     : log_(log), fonts_(std::move(fonts)), settings_path_(std::move(settings_path)),
       can_save_(settings.status != SettingsStatus::unreadable && settings.status != SettingsStatus::unsupported),
-      gui_(settings.settings) {
+      frame_rate_(frame_rate), gui_(settings.settings) {
     gui_.hide_immediately();
+    gui_.set_frame_rate(features::FrameRateStatus::unavailable);
 }
 
 void FrameSession::bind(IDXGISwapChain& chain) {
@@ -133,6 +134,7 @@ void FrameSession::release_device() noexcept {
         gui_initialized_ = backend_ready_ = false;
     }
     gui_.hide_immediately();
+    gui_.set_frame_rate(features::FrameRateStatus::unavailable);
     pass_.reset();
     if (restore_multithread_) multithread_->SetMultithreadProtected(FALSE);
     restore_multithread_ = false;
@@ -184,6 +186,7 @@ void FrameSession::render(IDXGISwapChain& chain, HWND window, WindowInput& input
 
     if (!open && gui_.visible()) queue_save();
     gui_.set_visible(open);
+    gui_.set_frame_rate(frame_rate_.read(started));
     input.apply(io, gui_, window, client);
     gui_.configure(io.DisplaySize, ImGui_ImplWin32_GetDpiScaleForHwnd(window));
     if (multithread_ && !multithread_->GetMultithreadProtected()) {

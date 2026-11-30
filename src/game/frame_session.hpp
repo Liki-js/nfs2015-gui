@@ -1,6 +1,7 @@
 #pragma once
 
 #include "settings.hpp"
+#include "frame_rate.hpp"
 #include "gui.hpp"
 #include "frame_gui.hpp"
 
@@ -19,7 +20,7 @@ class WindowInput;
 class FrameSession {
 public:
     FrameSession(Log& log, std::filesystem::path fonts, std::filesystem::path settings_path,
-                 LoadSettingsResult settings);
+                 LoadSettingsResult settings, const features::FrameRate& frame_rate);
 
     void bind(IDXGISwapChain& chain);
     void release_device() noexcept;
@@ -39,6 +40,7 @@ private:
     const std::filesystem::path fonts_;
     const std::filesystem::path settings_path_;
     const bool can_save_;
+    const features::FrameRate& frame_rate_;
     gui::Gui gui_;
     ImGuiContext* imgui_{};
     bool gui_initialized_{};

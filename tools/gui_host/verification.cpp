@@ -895,6 +895,77 @@ void exercise_settings_contract(Host& host, Driver& driver, std::ostream& report
               "keeps live edits and allows a new release to commit after focus returns.\n";
 }
 
+void exercise_frame_rate(Host& host, Driver& driver, FrameRateFixture& source,
+                         const std::filesystem::path& evidence, std::ostream& report) {
+    using namespace std::chrono_literals;
+    const auto shows = [&](std::string_view expected) {
+        ImGuiContextHook capture{};
+        capture.Type = ImGuiContextHookType_NewFramePost;
+        capture.Callback = [](ImGuiContext* context, ImGuiContextHook*) {
+            ImGui::LogToBuffer();
+            // Keep the buffer after ImGui closes the implicit fallback window.
+            context->LogWindow = nullptr;
+        };
+        const auto hook = ImGui::AddContextHook(GImGui, &capture);
+        driver.frames();
+        ImGui::RemoveContextHook(GImGui, hook);
+        const std::string_view text(GImGui->LogBuffer.c_str());
+        const bool matched = text.ends_with(expected) && (text.size() == expected.size() ||
+            std::string_view(" \r\n").find(text[text.size() - expected.size() - 1]) != std::string_view::npos);
+        ImGui::LogFinish();
+        return matched;
+    };
+    const auto publish = [&](unsigned intervals) {
+        source.data = features::FrameRateSample{intervals, 500ms, features::FrameRateClock::now()};
+    };
+
+    driver.click("Statistics");
+    require(shows("Waiting for frame data"), "Statistics did not show the initial waiting state");
+    host.renderer().capture().save(evidence / "statistics-waiting.png");
+    publish(30);
+    require(shows("60 FPS"), "Statistics did not display the expected 60 FPS");
+    host.renderer().capture().save(evidence / "statistics-60-fps.png");
+
+    source.data = features::FrameRateSample{1, 4s, features::FrameRateClock::now()};
+    require(shows("<1 FPS"), "A positive low frame rate was rounded to zero");
+
+    source.data = features::FrameRateStatus::unavailable;
+    require(shows("Frame data unavailable"), "Statistics kept a value when the source became unavailable");
+    host.renderer().capture().save(evidence / "statistics-unavailable.png");
+
+    source.data = features::FrameRateSample{30, 500ms, features::FrameRateClock::now() - 3s};
+    require(shows("Frame data is stale"), "Statistics did not distinguish stale data from other states");
+    host.renderer().capture().save(evidence / "statistics-stale.png");
+
+    source.fail_on_read = true;
+    require(shows("Could not read frame data"), "A source exception did not produce a visible error state");
+    host.renderer().capture().save(evidence / "statistics-error.png");
+    driver.click("General");
+    const bool checked = host.ui().preview().checkbox;
+    driver.click("Test checkbox");
+    require(host.ui().preview().checkbox != checked && driver.visible("Background blur"),
+            "A failing Statistics source disabled another page");
+    driver.click("Test checkbox");
+    driver.click("Statistics");
+    require(shows("Could not read frame data"), "Returning to Statistics hid the ongoing source error");
+
+    driver.key(VK_INSERT);
+    require(!host.ui().visible(), "Insert did not close the Statistics page");
+    source.fail_on_read = false;
+    publish(60);
+    driver.key(VK_INSERT);
+    require(host.ui().visible() && shows("120 FPS"),
+            "Reopening Statistics did not read the sample provided while closed");
+    source.data = features::FrameRateStatus::waiting;
+    require(shows("Waiting for frame data"), "Statistics retained the value of a previous session");
+    driver.click("General");
+    require(driver.visible("Background blur"), "Statistics did not return to General");
+    driver.move(10, 10);
+    driver.frames(16);
+    report << "PASS Statistics displays Waiting, Available, Unavailable, Stale and Error. "
+              "General remains interactive when the source throws. Statistics recovers with fresh data published while closed.\n";
+}
+
 void capture_motion(Host& host, Driver& driver, const std::filesystem::path& evidence, std::ostream& report) {
     const auto clips = evidence / "frames";
     std::filesystem::create_directories(clips);
@@ -919,7 +990,13 @@ void capture_motion(Host& host, Driver& driver, const std::filesystem::path& evi
 
 } // namespace
 
-void verify(Host& host, const std::filesystem::path& evidence, Log& log, VerificationOptions options) {
+features::FrameRateSnapshot FrameRateFixture::snapshot() const {
+    if (fail_on_read) throw std::runtime_error("Verification frame-rate source failed");
+    return data;
+}
+
+void verify(Host& host, const std::filesystem::path& evidence, Log& log, VerificationOptions options,
+            FrameRateFixture& frame_rate_source) {
     std::ofstream report(evidence / "verification.txt", std::ios::trunc);
     require(report.good(), "Could not open verification report");
     report << "Build " << NFS_GUI_VERSION << ", adapter " << host.renderer().adapter()
@@ -946,6 +1023,7 @@ void verify(Host& host, const std::filesystem::path& evidence, Log& log, Verific
     require(host.renderer().debug_issues() == 0, "D3D11 reported warnings, errors or resource binding conflicts");
     if (options.record) capture_motion(host, driver, evidence, report);
     exercise_settings_contract(host, driver, report);
+    exercise_frame_rate(host, driver, frame_rate_source, evidence, report);
     host.ui().watch({});
     benchmark(host, report);
     if (options.soak_seconds != 0) soak(host, options.soak_seconds, report);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "frame_rate.hpp"
 #include "log.hpp"
 #include "gui.hpp"
 #include "input.hpp"
@@ -19,9 +20,18 @@ struct VerificationOptions {
     bool fallback{};
 };
 
+class FrameRateFixture final : public features::FrameRateSource {
+public:
+    [[nodiscard]] features::FrameRateSnapshot snapshot() const override;
+
+    features::FrameRateSnapshot data{features::FrameRateStatus::waiting};
+    bool fail_on_read{};
+};
+
 class Host {
 public:
-    Host(HINSTANCE instance, Settings settings, RendererOptions options, Log& log);
+    Host(HINSTANCE instance, Settings settings, RendererOptions options, Log& log,
+         const features::FrameRateSource* source);
     ~Host();
     Host(const Host&) = delete;
     Host& operator=(const Host&) = delete;
@@ -51,6 +61,8 @@ private:
     HINSTANCE instance_;
     Log& log_;
     RendererOptions options_;
+    features::PresentFrameRateSource frame_rate_source_;
+    const features::FrameRate frame_rate_;
     gui::Gui gui_;
     win32::Input input_;
     HWND window_{};
@@ -67,7 +79,8 @@ private:
     bool closed_{}, minimized_{}, fullscreen_{}, display_change_{};
 };
 
-void verify(Host& host, const std::filesystem::path& evidence, Log& log, VerificationOptions options);
+void verify(Host& host, const std::filesystem::path& evidence, Log& log, VerificationOptions options,
+            FrameRateFixture& frame_rate_source);
 void benchmark(Host& host, std::ostream& output);
 void soak(Host& host, unsigned seconds, std::ostream& output);
 

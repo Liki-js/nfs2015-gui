@@ -115,8 +115,10 @@ LaunchOptions arguments() {
 
 } // namespace
 
-Host::Host(HINSTANCE instance, Settings settings, RendererOptions options, Log& log)
-    : instance_(instance), log_(log), options_(options), gui_(settings), input_(gui_) {}
+Host::Host(HINSTANCE instance, Settings settings, RendererOptions options, Log& log,
+           const features::FrameRateSource* source)
+    : instance_(instance), log_(log), options_(options), frame_rate_(source ? *source : frame_rate_source_),
+      gui_(settings), input_(gui_) {}
 
 Host::~Host() {
     if (window_ && GetCapture() == window_) ReleaseCapture();
@@ -180,9 +182,12 @@ void Host::init_graphics(unsigned width, unsigned height) {
     renderer_ = std::make_unique<Renderer>(window_, width, height, options_, log_);
     render_ready_ = ImGui_ImplDX11_Init(&renderer_->device(), &renderer_->context());
     if (!render_ready_) throw std::runtime_error("ImGui DX11 backend initialization failed");
+    if (!minimized_) frame_rate_source_.begin_session();
 }
 
 void Host::release_graphics() {
+    frame_rate_source_.end_session();
+    gui_.set_frame_rate(features::FrameRateStatus::unavailable);
     if (render_ready_) {
         ImGui_ImplDX11_Shutdown();
         render_ready_ = false;
@@ -218,6 +223,9 @@ void Host::frame(float scene_time, float fixed_seconds, bool effects) {
             result = renderer_->resize(queued_width_, queued_height_);
         }
         check_hr(result, "Resize the DXGI swap chain");
+    }
+    if (gui_.visible() || gui_.visibility() > 0.0f) {
+        gui_.set_frame_rate(frame_rate_.read(features::FrameRateClock::now()));
     }
     ImGui_ImplDX11_NewFrame();
     ImGui_ImplWin32_NewFrame();
@@ -281,7 +289,16 @@ void Host::run(int show_command) {
         }
         const float seconds = std::chrono::duration<float>(Clock::now() - started).count();
         frame(seconds);
+        const auto session = frame_rate_source_.session();
         const HRESULT result = renderer_->present();
+        if (session) {
+            if (result == S_OK) {
+                frame_rate_source_.record(*session, Clock::now());
+            } else {
+                const auto status = FAILED(result) ? features::FrameRateStatus::error : features::FrameRateStatus::unavailable;
+                frame_rate_source_.interrupt(*session, status);
+            }
+        }
         if (device_lost(result)) recover_loss(result);
         else check_hr(result, "Present the host frame");
         occluded = result == DXGI_STATUS_OCCLUDED;
@@ -348,7 +365,10 @@ LRESULT CALLBACK Host::dispatch(HWND window, UINT message, WPARAM wparam, LPARAM
 LRESULT Host::message(UINT message, WPARAM wparam, LPARAM lparam) {
     if (message == WM_SIZE) {
         minimized_ = wparam == SIZE_MINIMIZED;
-        if (!minimized_) {
+        if (minimized_) {
+            frame_rate_source_.end_session();
+        } else {
+            if (render_ready_ && !frame_rate_source_.session()) frame_rate_source_.begin_session();
             queued_width_ = LOWORD(lparam);
             queued_height_ = HIWORD(lparam);
         }
@@ -420,10 +440,11 @@ int WINAPI wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ PWSTR comm
         const bool can_save = loaded.status != SettingsStatus::unsupported && loaded.status != SettingsStatus::unreadable;
         if (!can_save) log.warn("Using defaults and preserving the unsupported or unreadable settings file");
         {
-            Host host(instance, loaded.settings, options.renderer, log);
+            FrameRateFixture fixture_frames;
+            Host host(instance, loaded.settings, options.renderer, log, verifying ? &fixture_frames : nullptr);
             host.initialize(executable_directory() / L"assets", verifying);
             if (verifying) {
-                verify(host, directory, log, options.verification);
+                verify(host, directory, log, options.verification, fixture_frames);
             } else {
                 if (capturing) {
                     host.set_client_size(1280, 800);

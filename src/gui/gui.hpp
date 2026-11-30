@@ -1,5 +1,6 @@
 #pragma once
 
+#include "frame_rate_reading.hpp"
 #include "general_page.hpp"
 
 #include <optional>
@@ -10,6 +11,7 @@ namespace nfs::gui {
 class Gui {
 public:
     explicit Gui(const Settings& settings = {});
+    void set_frame_rate(features::FrameRateReading reading) noexcept { frame_rate_ = reading; }
     // Apply a full configuration between frames on the UI thread. Invalid input has no effect.
     [[nodiscard]] bool apply_settings(const Settings& settings);
     void init(const std::filesystem::path& fonts, Log& log);
@@ -44,10 +46,12 @@ private:
     void set_panel_position(float x, float y);
     void draw_chrome(ImVec2 min, ImVec2 max, ImTextureID blurred_scene, bool effects) const;
     void draw_general(Widgets& widgets);
+    void draw_frame_rate(Widgets& widgets);
     void draw_hotkey(ImVec2 position, bool outline) const;
     [[nodiscard]] const char* hotkey_text(char (&storage)[8]) const;
 
     Settings settings_;
+    std::optional<features::FrameRateReading> frame_rate_;
     GeneralPage general_;
     Theme theme_;
     Animations animations_;
