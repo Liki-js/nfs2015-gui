@@ -4,12 +4,12 @@
 
 ## Сборка и установка
 
-Команды ниже собирают ASI, шрифты и конфигурацию в локальный комплект `out/nfs-internal-release`.
+Команды ниже собирают ASI, шрифты и конфигурацию в локальный комплект `out/nfs-internal-release`. Для запуска Release ASI требуется Microsoft Visual C++ Redistributable x64 версии **14.52.37029** или новее. [Среда сборки](../README.md#сборка-и-запуск) · [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
 
 ~~~powershell
-cmake --preset vs2026
+cmake --preset ninja
 cmake --build --preset release --target nfs_game_asi
-cmake --install out/vs2026 --config Release --component internal_gui --prefix out/nfs-internal-release
+cmake --install out/ninja --config Release --component internal_gui --prefix out/nfs-internal-release
 ~~~
 
 Из архива `Ultimate-ASI-Loader-NoPDB_x64.zip` версии `10.0.5` нужен `dinput8.dll`. Проверенный SHA-256 файла — `3b49985183bf28338a795ed73b6652a56a12c0aec592562a42e693e0eae13e86`. [Релиз Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases/tag/v10.0.5)

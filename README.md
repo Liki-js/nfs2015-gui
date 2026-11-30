@@ -16,12 +16,12 @@
 
 ## Сборка и запуск
 
-Нужны Windows x64, MSVC с поддержкой C++20 и свежий Windows SDK. Профиль Visual Studio 2026 требует CMake с генератором `Visual Studio 18 2026`. Для Visual Studio 2022 достаточно CMake 3.24 с установленной нагрузкой **Desktop development with C++**.
+Откройте x64 Developer PowerShell для Visual Studio 2026 с нагрузкой **Desktop development with C++**. Зафиксированная среда сборки C++20 использует Build Tools **18.12.1**, MSVC **14.52.37029** (v145), Windows SDK **10.0.28000.2957**, CMake **4.5.1** и Ninja **1.13.2**. В Developer Shell SDK выбирается по каталогу `10.0.28000.0`, а MSVC по каталогу `14.52.37025`. [Версии и источники пакетов](cmake/WindowsToolchain.json)
 
 ~~~powershell
-cmake --preset vs2026
+cmake --preset ninja
 cmake --build --preset release
-cmake --install out/vs2026 --config Release --component internal_gui --prefix out/nfs-internal-release
+cmake --install out/ninja --config Release --component internal_gui --prefix out/nfs-internal-release
 ~~~
 
 Компонент `internal_gui` подготавливает ASI, шрифты и конфигурацию в отдельной папке. [Установка в игру через Ultimate ASI Loader](docs/InternalIntegration.md#сборка-и-установка)
@@ -32,17 +32,15 @@ cmake --install out/vs2026 --config Release --component internal_gui --prefix ou
 
 ~~~powershell
 ctest --preset release
-& '.\out\vs2026\runtime\Release\NFS2015GuiHost.exe'
+& '.\out\ninja\runtime\Release\NFS2015GuiHost.exe'
 ~~~
-
-Для VS 2022 замените конфигурационный профиль на `vs2022`, затем используйте `cmake --build out/vs2022 --config Release` и `ctest --test-dir out/vs2022 -C Release --output-on-failure`. Профиль `ninja` рассчитан на x64 Developer PowerShell с доступными `cl.exe` и `ninja.exe`.
 
 [Граф CMake-целей и проверки архитектурных границ](docs/CMakeArchitecture.md)
 
 Отдельная папка для запуска включает шрифты и уведомления о лицензиях.
 
 ~~~powershell
-cmake --install out/vs2026 --config Release --prefix out/test-host
+cmake --install out/ninja --config Release --prefix out/test-host
 & '.\out\test-host\NFS2015GuiHost.exe'
 ~~~
 
@@ -51,7 +49,7 @@ cmake --install out/vs2026 --config Release --prefix out/test-host
 Опция `NFS_GUI_BUILD_EXTERNAL_OVERLAY` по умолчанию выключена. Для разовой сборки архивного оверлея используйте отдельный каталог.
 
 ~~~powershell
-cmake --preset vs2026 -B out/external-overlay -DNFS_GUI_BUILD_EXTERNAL_OVERLAY=ON
+cmake --preset ninja -B out/external-overlay -DNFS_GUI_BUILD_EXTERNAL_OVERLAY=ON
 cmake --build out/external-overlay --config Release --target nfs_game_overlay
 ~~~
 
@@ -69,10 +67,10 @@ cmake --build out/external-overlay --config Release --target nfs_game_overlay
 
 ## Воспроизведение проверок
 
-`ctest` запускает проверки настроек, геометрии, анимаций, цветов и игрового ввода, а затем скрытый Test Host на реальном DX11 в обычном режиме и с запасным материалом. Захваченные кадры, журнал и `verification.txt` появляются в `out/vs2026/evidence/Release` при запуске Release. Для отдельного запуска проверки используйте каталог, предназначенный для её результатов.
+`ctest` запускает проверки настроек, геометрии, анимаций, цветов и игрового ввода, а затем скрытый Test Host на реальном DX11 в обычном режиме и с запасным материалом. Захваченные кадры, журнал и `verification.txt` появляются в `out/ninja/evidence/Release` при запуске Release. Для отдельного запуска проверки используйте каталог, предназначенный для её результатов.
 
 ~~~powershell
-$guiHost = '.\out\vs2026\runtime\Release\NFS2015GuiHost.exe'
+$guiHost = '.\out\ninja\runtime\Release\NFS2015GuiHost.exe'
 $qa = Start-Process $guiHost -ArgumentList '--verify', 'out\qa' -WindowStyle Hidden -Wait -PassThru
 $qa.ExitCode
 ~~~

@@ -53,12 +53,12 @@ Test Host в обычном запуске измеряет свою цепоч�
 - `game.lifecycle` проверяет переходы Internal ASI, поколения, дедлайны и штатный `Present` без графических библиотек. [Граф и инварианты](InternalLifecycle.md)
 - `gui.dx11` и `gui.dx11-fallback` проверяют общий проход и интерфейс в Test Host. Запуск ASI в `NFS16.exe` проверяет игровую интеграцию.
 - [Architecture.cmake](../cmake/Architecture.cmake) проверяет прямые связи, link interface и отсутствие общего include-каталога `src` при конфигурации.
-- Windows CI собирает Internal ASI и Test Host в Release и запускает пять тестов без графического устройства. Скрипт проверки сверяет итоговые библиотеки тестов через CMake File API, включая транзитивную линковку. [Windows CI](../.github/workflows/windows.yml) · [VerifyTestLinks.ps1](../cmake/VerifyTestLinks.ps1)
+- Windows CI фиксирует версии MSVC, SDK, CMake и Ninja. Он собирает Internal ASI и Test Host в Debug и Release, запускает пять тестов без графического устройства и собирает самостоятельный ASI fixture. Проверки сверяют язык каждой команды компиляции и транзитивную линковку тестов через CMake File API. [Windows CI](../.github/workflows/windows.yml) · [VerifyCompileMode.ps1](../cmake/VerifyCompileMode.ps1) · [VerifyTestLinks.ps1](../cmake/VerifyTestLinks.ps1)
 
 Полный граф текущей конфигурации можно получить с системными библиотеками и тестовыми целями.
 
 ~~~powershell
-cmake --preset vs2026 --graphviz=out/dependencies.dot
+cmake --preset ninja --graphviz=out/dependencies.dot
 ~~~
 
 Корневая сборка рассчитана на Windows x64 и MSVC. Для графических проверок Test Host и запуска Internal ASI нужен интерактивный Windows-сеанс. [Сборка и запуск](../README.md#сборка-и-запуск)

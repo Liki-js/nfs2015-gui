@@ -1,9 +1,7 @@
-cmake_minimum_required(VERSION 3.24)
+cmake_minimum_required(VERSION 4.5.1)
 project(NFS2015Gui VERSION 0.1.1 LANGUAGES C CXX)
 
-if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
-    message(FATAL_ERROR "Use a Windows x64 MSVC toolchain.")
-endif()
+include(cmake/WindowsBuild.cmake NO_POLICY_SCOPE)
 
 include(CTest)
 option(NFS_GUI_ANALYZE "Run the MSVC analyzer on project sources" OFF)

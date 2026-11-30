@@ -7,19 +7,32 @@ permissions:
 
 jobs:
   windows:
-    runs-on: windows-2022
+    runs-on: windows-2025
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Configure and validate the CMake graph
+      - name: Build and verify with the pinned Windows toolchain
+        shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force out/vs2022/.cmake/api/v1/query | Out-Null
-          New-Item -ItemType File -Force out/vs2022/.cmake/api/v1/query/codemodel-v2 | Out-Null
-          cmake --preset vs2022 -DBUILD_TESTING=ON -DNFS_GUI_BUILD_EXTERNAL_OVERLAY=OFF
-      - name: Validate the resolved test libraries
-        run: ./cmake/VerifyTestLinks.ps1 -BuildDirectory out/vs2022
-      - name: Build Internal ASI, Test Host and tests in Release
-        run: cmake --build out/vs2022 --config Release --parallel
-      - name: Run tests without a graphics device
-        run: ctest --test-dir out/vs2022 -C Release --output-on-failure --no-tests=error -R '^(gui\.core|feature\.frame_rate|settings\.storage|game\.(keyboard|lifecycle))$'
+          ./.github/scripts/Enter-WindowsBuild.ps1
+          $build = 'out/ninja'
+          if ($env:CL -or $env:_CL_) { throw 'Unexpected CL or _CL_ in the build environment.' }
+          New-Item -ItemType Directory -Force "$build/.cmake/api/v1/query" | Out-Null
+          New-Item -ItemType File -Force "$build/.cmake/api/v1/query/codemodel-v2" | Out-Null
+          cmake --preset ninja -DBUILD_TESTING=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./cmake/VerifyCompileMode.ps1 -BuildDirectory $build -Standard 20
+          foreach ($config in 'Debug','Release') {
+            ./cmake/VerifyTestLinks.ps1 -BuildDirectory $build -Configuration $config
+            cmake --build $build --config $config --parallel
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            ctest --test-dir $build -C $config --output-on-failure --no-tests=error -R '^(gui\.core|feature\.frame_rate|settings\.storage|game\.(keyboard|lifecycle))$'
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $fixture = 'out/asi-fixture'
+          cmake -S tools/gui_asi_fixture -B $fixture -G 'Ninja Multi-Config' -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./cmake/VerifyCompileMode.ps1 -BuildDirectory $fixture -Standard 20
+          cmake --build $fixture --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

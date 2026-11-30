@@ -1,8 +1,9 @@
-cmake_minimum_required(VERSION 3.24)
+cmake_minimum_required(VERSION 4.5.1)
 project(NFS2015GuiAsiFixture LANGUAGES CXX)
 
 set(BUILD_TESTING OFF)
 get_filename_component(project_root "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
+include("${project_root}/cmake/WindowsBuild.cmake" NO_POLICY_SCOPE)
 add_subdirectory("${project_root}" project EXCLUDE_FROM_ALL)
 
 set(fixture_runtime "${CMAKE_CURRENT_BINARY_DIR}/runtime/$<CONFIG>")
