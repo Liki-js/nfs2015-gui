@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cstdio>
 #include <format>
+#include <fstream>
 #include <memory>
 #include <stdexcept>
 #include <vector>
@@ -55,10 +56,27 @@ struct LaunchOptions {
     RendererOptions renderer;
     std::filesystem::path evidence;
     std::filesystem::path capture_log;
+    std::filesystem::path measurement;
     VerificationOptions verification;
     TestScene scene{TestScene::night};
+    unsigned benchmark_frames{}, recovery_seconds{};
     bool reset_settings{}, capture_closed{};
 };
+
+unsigned measurement_count(std::wstring_view value, unsigned minimum, unsigned maximum, const char* option) {
+    unsigned parsed = 0;
+    for (const wchar_t digit : value) {
+        if (digit < L'0' || digit > L'9') {
+            throw std::runtime_error(std::format("{} requires a whole number", option));
+        }
+        parsed = parsed * 10 + static_cast<unsigned>(digit - L'0');
+        if (parsed > maximum) break;
+    }
+    if (parsed < minimum || parsed > maximum) {
+        throw std::runtime_error(std::format("{} requires a value in {}–{}", option, minimum, maximum));
+    }
+    return parsed;
+}
 
 LaunchOptions arguments() {
     int count = 0;
@@ -91,13 +109,22 @@ LaunchOptions arguments() {
             }
             options.verification.soak_seconds = parsed;
         }
+        else if ((arg == L"--benchmark" || arg == L"--recovery-soak") && index + 2 < count) {
+            if (!options.measurement.empty()) throw std::runtime_error("Run one measurement at a time");
+            options.measurement = args.get()[++index];
+            const std::wstring_view quantity(args.get()[++index]);
+            if (options.measurement.empty()) throw std::runtime_error("Provide a measurement output directory");
+            if (arg == L"--benchmark") options.benchmark_frames = measurement_count(quantity, 1, 3000, "--benchmark");
+            else options.recovery_seconds = measurement_count(quantity, 5, 1800, "--recovery-soak");
+        }
         else if (arg == L"--record") options.verification.record = true;
         else if (arg == L"--contrast") options.scene = TestScene::contrast;
         else if (arg == L"--warp") options.renderer.warp = true;
         else if (arg == L"--no-blur") options.renderer.disable_blur = true;
         else if (arg == L"--reset-settings") options.reset_settings = true;
         else throw std::runtime_error("Use --warp, --no-blur, --contrast, --reset-settings, --verify <directory> "
-                                      "[--record] [--soak <seconds>] or --capframex <directory> <closed|material|blur>");
+                                      "[--record] [--soak <seconds>], --capframex <directory> <closed|material|blur>, "
+                                      "--benchmark <directory> <frames> or --recovery-soak <directory> <seconds>");
     }
     if (!options.evidence.empty() && !options.capture_log.empty()) {
         throw std::runtime_error("--capframex and --verify are separate runs");
@@ -109,8 +136,35 @@ LaunchOptions arguments() {
     if (options.evidence.empty() && (options.verification.record || options.verification.soak_seconds != 0)) {
         throw std::runtime_error("--record and --soak require --verify");
     }
-    if (!options.evidence.empty()) options.renderer.debug = true;
+    if (!options.measurement.empty() && (!options.evidence.empty() || !options.capture_log.empty() ||
+        options.renderer.disable_blur || options.reset_settings || options.scene != TestScene::night)) {
+        throw std::runtime_error("Measurements use an isolated workload with the live blur path");
+    }
+    if (!options.evidence.empty() || options.recovery_seconds != 0) options.renderer.debug = true;
     return options;
+}
+
+void measure(Host& host, const LaunchOptions& options, const std::filesystem::path& output) {
+    const bool timing = options.benchmark_frames != 0;
+    std::ofstream report(output / (timing ? "benchmark.txt" : "recovery-soak.txt"), std::ios::trunc);
+    if (!report) throw std::runtime_error("Could not open measurement report");
+    const char* diagnostics = host.renderer().debug_layer() ? "enabled" :
+                              options.renderer.debug ? "unavailable" : "disabled";
+    report << "Build " << NFS_GUI_VERSION << ", adapter " << host.renderer().adapter()
+           << ", D3D11 debug layer " << diagnostics << '\n';
+    SendMessageW(host.window(), WM_SETFOCUS, 0, 0);
+    if (timing) {
+        std::ofstream samples(output / "frames.csv", std::ios::trunc);
+        if (!samples) throw std::runtime_error("Could not open benchmark samples");
+        benchmark(host, report, options.benchmark_frames, &samples);
+        samples.flush();
+        if (!samples) throw std::runtime_error("Could not write benchmark samples");
+    } else {
+        soak(host, options.recovery_seconds, report, std::clamp(options.recovery_seconds / 20, 1u, 30u));
+    }
+    if (host.renderer().debug_issues() != 0) throw std::runtime_error("D3D11 reported warnings during the measurement");
+    report.flush();
+    if (!report) throw std::runtime_error("Could not write measurement report");
 }
 
 } // namespace
@@ -432,7 +486,9 @@ int WINAPI wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ PWSTR comm
     using namespace nfs::host;
     const std::wstring_view command(command_line);
     const bool expects_report = command.find(L"--verify") != std::wstring_view::npos ||
-                                command.find(L"--capframex") != std::wstring_view::npos;
+                                command.find(L"--capframex") != std::wstring_view::npos ||
+                                command.find(L"--benchmark") != std::wstring_view::npos ||
+                                command.find(L"--recovery-soak") != std::wstring_view::npos;
 #ifdef _DEBUG
     if (expects_report) {
         _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
@@ -446,10 +502,13 @@ int WINAPI wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ PWSTR comm
         const auto options = arguments();
         const bool verifying = !options.evidence.empty();
         const bool capturing = !options.capture_log.empty();
+        const bool measuring = !options.measurement.empty();
         const auto directory = verifying ? std::filesystem::absolute(options.evidence) :
+                               measuring ? std::filesystem::absolute(options.measurement) :
                                capturing ? std::filesystem::absolute(options.capture_log) : default_settings_directory();
         const auto settings_file = directory / L"settings.ini";
-        const auto loaded = verifying || capturing || options.reset_settings ? LoadSettingsResult{} : load_settings(settings_file);
+        const auto loaded = verifying || measuring || capturing || options.reset_settings
+                            ? LoadSettingsResult{} : load_settings(settings_file);
         Log log(directory / L"host.log");
         log.info(std::format("NFS 2015 GUI Test Host {} starting", NFS_GUI_VERSION));
         if (loaded.status == SettingsStatus::repaired) log.warn("Ignored invalid settings fields");
@@ -457,10 +516,12 @@ int WINAPI wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ PWSTR comm
         if (!can_save) log.warn("Using defaults and preserving the unsupported or unreadable settings file");
         {
             FrameRateFixture fixture_frames;
-            Host host(instance, loaded.settings, options.renderer, log, verifying ? &fixture_frames : nullptr);
-            host.initialize(executable_directory() / L"assets", verifying);
+            Host host(instance, loaded.settings, options.renderer, log, verifying || measuring ? &fixture_frames : nullptr);
+            host.initialize(executable_directory() / L"assets", verifying || measuring);
             if (verifying) {
                 verify(host, directory, log, options.verification, fixture_frames);
+            } else if (measuring) {
+                measure(host, options, directory);
             } else {
                 if (capturing) {
                     host.set_client_size(1280, 800);
@@ -482,6 +543,10 @@ int WINAPI wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ PWSTR comm
             const auto options = arguments();
             if (!options.evidence.empty()) {
                 std::ofstream file(options.evidence / "verification.txt", std::ios::app);
+                file << "FAIL " << error.what() << '\n';
+            } else if (!options.measurement.empty()) {
+                std::ofstream file(options.measurement / (options.benchmark_frames ? "benchmark.txt" : "recovery-soak.txt"),
+                                   std::ios::app);
                 file << "FAIL " << error.what() << '\n';
             } else if (!options.capture_log.empty()) {
                 Log log(options.capture_log / "last-error.log");

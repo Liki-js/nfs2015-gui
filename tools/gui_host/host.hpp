@@ -84,7 +84,7 @@ private:
 
 void verify(Host& host, const std::filesystem::path& evidence, Log& log, VerificationOptions options,
             FrameRateFixture& frame_rate_source);
-void benchmark(Host& host, std::ostream& output);
-void soak(Host& host, unsigned seconds, std::ostream& output);
+void benchmark(Host& host, std::ostream& output, unsigned frames = 48, std::ostream* samples = nullptr);
+void soak(Host& host, unsigned seconds, std::ostream& output, unsigned recovery_interval = 0);
 
 } // namespace nfs::host

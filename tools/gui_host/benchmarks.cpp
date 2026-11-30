@@ -67,6 +67,13 @@ struct Distribution {
     double mean{}, median{}, p95{}, p99{};
 };
 
+struct FrameMeasurement {
+    double cpu_ms{};
+    std::optional<double> gpu_ms;
+    const char* gpu_status{};
+    FrameStatistics stats;
+};
+
 Distribution distribution(std::vector<double> data) {
     std::ranges::sort(data);
     const auto at = [&](double q) {
@@ -105,8 +112,8 @@ void click_known(Host& host, const char* label) {
 
 } // namespace
 
-void benchmark(Host& host, std::ostream& output) {
-    constexpr std::size_t count = 48;
+void benchmark(Host& host, std::ostream& output, unsigned count, std::ostream* samples) {
+    constexpr unsigned batch_size = 48;
     struct Profile {
         const char* label;
         bool visible;
@@ -133,11 +140,14 @@ void benchmark(Host& host, std::ostream& output) {
         return query;
     };
     auto disjoint = create_query(D3D11_QUERY_TIMESTAMP_DISJOINT);
-    std::array<dx11::ComPtr<ID3D11Query>, count * 2> times;
+    std::array<dx11::ComPtr<ID3D11Query>, batch_size * 2> times;
     for (auto& timer : times) timer = create_query(D3D11_QUERY_TIMESTAMP);
     const bool timestamps = disjoint && std::ranges::all_of(times, [](const auto& time) { return time.Get() != nullptr; });
     const char* timer_label = host.renderer().software() ? "WARP" : "GPU";
     output << std::format("\n1280x800, {} frames per profile, no Present; mean / p50 / p95 / p99 in ms\n", count);
+    if (samples) *samples << "profile,frame,cpu_ms,gpu_ms,gpu_status,fullscreen_passes,copies,gui_draws\n";
+    bool complete = true;
+    bool read_timestamps = timestamps;
     for (const auto& profile : profiles) {
         auto& ui = host.ui();
         ui.cancel_input();
@@ -149,45 +159,85 @@ void benchmark(Host& host, std::ostream& output) {
         if (!ui.apply_settings(settings)) throw std::logic_error("Invalid benchmark settings");
         for (int frame = 0; frame < 24; ++frame) host.frame(scene_time, step, profile.effects);
         if (profile.popup) click_known(host, profile.popup);
-        std::vector<double> cpu, gpu;
-        cpu.reserve(count);
-        gpu.reserve(count);
-        FrameStatistics totals;
-        if (timestamps) context.Begin(disjoint.Get());
-        for (std::size_t index = 0; index < count; ++index) {
-            if (profile.transitions && index % 6 == 0) ui.toggle();
-            if (timestamps) context.End(times[index * 2].Get());
-            const auto start = Clock::now();
-            host.frame(scene_time + static_cast<float>(index) * step, step, profile.effects);
-            cpu.push_back(std::chrono::duration<double, std::milli>(Clock::now() - start).count());
-            if (timestamps) context.End(times[index * 2 + 1].Get());
-            const auto stats = host.frame_statistics();
-            totals.fullscreen_passes += stats.fullscreen_passes;
-            totals.gui_draws += stats.gui_draws;
-            totals.frame_copies += stats.frame_copies;
-        }
-        if (timestamps) {
+        std::vector<FrameMeasurement> measured(count);
+        std::string_view gpu_status = read_timestamps ? "ok" : timestamps ? "queries_pending" : "query_creation_failed";
+        for (unsigned first = 0; first < count; first += batch_size) {
+            const unsigned size = std::min(batch_size, count - first);
+            if (read_timestamps) context.Begin(disjoint.Get());
+            for (unsigned index = 0; index < size; ++index) {
+                const unsigned frame = first + index;
+                auto& measurement = measured[frame];
+                if (profile.transitions && frame % 6 == 0) ui.toggle();
+                if (read_timestamps) context.End(times[index * 2].Get());
+                const auto start = Clock::now();
+                host.frame(scene_time + static_cast<float>(frame) * step, step, profile.effects);
+                measurement.cpu_ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+                if (read_timestamps) context.End(times[index * 2 + 1].Get());
+                measurement.stats = host.frame_statistics();
+                measurement.gpu_status = gpu_status.data();
+            }
+            if (!read_timestamps) continue;
+
             context.End(disjoint.Get());
             context.Flush();
             const auto deadline = Clock::now() + std::chrono::seconds(8);
             D3D11_QUERY_DATA_TIMESTAMP_DISJOINT timing{};
-            if (result(context, *disjoint.Get(), timing, deadline) && !timing.Disjoint && timing.Frequency != 0) {
-                for (std::size_t index = 0; index < count; ++index) {
+            if (!result(context, *disjoint.Get(), timing, deadline)) {
+                gpu_status = "disjoint_read_failed";
+                read_timestamps = false;
+            } else if (timing.Disjoint || timing.Frequency == 0) {
+                gpu_status = timing.Disjoint ? "disjoint" : "zero_frequency";
+            }
+            for (unsigned index = 0; index < size; ++index) {
+                auto& measurement = measured[first + index];
+                if (gpu_status == "ok") {
                     UINT64 begin{}, end{};
                     if (!result(context, *times[index * 2].Get(), begin, deadline) ||
-                        !result(context, *times[index * 2 + 1].Get(), end, deadline) || end < begin) break;
-                    gpu.push_back(static_cast<double>(end - begin) * 1000.0 / static_cast<double>(timing.Frequency));
+                        !result(context, *times[index * 2 + 1].Get(), end, deadline)) {
+                        gpu_status = "timestamp_read_failed";
+                        read_timestamps = false;
+                    } else if (end < begin) {
+                        measurement.gpu_status = "reversed_timestamp";
+                        continue;
+                    } else {
+                        measurement.gpu_ms = static_cast<double>(end - begin) * 1000.0 /
+                                             static_cast<double>(timing.Frequency);
+                    }
                 }
+                measurement.gpu_status = gpu_status.data();
+            }
+            if (read_timestamps) gpu_status = "ok";
+        }
+
+        std::vector<double> cpu, gpu;
+        cpu.reserve(count);
+        gpu.reserve(count);
+        FrameStatistics totals;
+        const bool blurred = profile.visible && profile.blur > 0;
+        for (unsigned index = 0; index < count; ++index) {
+            const auto& measurement = measured[index];
+            const auto stats = measurement.stats;
+            totals.fullscreen_passes += stats.fullscreen_passes;
+            totals.gui_draws += stats.gui_draws;
+            totals.frame_copies += stats.frame_copies;
+            if (!profile.transitions &&
+                (stats.fullscreen_passes != (blurred ? 4u : 1u) || stats.frame_copies != (blurred ? 1u : 0u))) {
+                throw std::runtime_error(std::format("Unexpected graphics work in {} frame {}", profile.label, index));
+            }
+            cpu.push_back(measurement.cpu_ms);
+            if (measurement.gpu_ms) gpu.push_back(*measurement.gpu_ms);
+            if (samples) {
+                *samples << std::format("\"{}\",{},{:.6f},{},{},{},{},{}\n", profile.label, index, measurement.cpu_ms,
+                    measurement.gpu_ms ? std::format("{:.6f}", *measurement.gpu_ms) : "",
+                    measurement.gpu_status, stats.fullscreen_passes, stats.frame_copies, stats.gui_draws);
             }
         }
-        const bool blurred = profile.visible && profile.blur > 0;
-        if (!profile.transitions && (totals.fullscreen_passes != count * (blurred ? 4 : 1) ||
-                                     totals.frame_copies != count * (blurred ? 1 : 0))) {
-            throw std::runtime_error("Frame ran an unexpected number of graphics passes or copies");
-        }
+        const bool profile_complete = gpu.size() == count;
+        complete = complete && profile_complete;
         output << std::format("{:<23} CPU {} | {} {} | fullscreen {:.1f}, copies {:.1f}, GUI draws {:.1f} | {}\n",
             profile.label, distribution_text(distribution(std::move(cpu))), timer_label,
-            gpu.size() == count ? distribution_text(distribution(std::move(gpu))) : "unavailable",
+            profile_complete ? distribution_text(distribution(std::move(gpu))) :
+                               std::format("unavailable ({}/{} samples)", gpu.size(), count),
             static_cast<double>(totals.fullscreen_passes) / count,
             static_cast<double>(totals.frame_copies) / count,
             static_cast<double>(totals.gui_draws) / count,
@@ -199,9 +249,14 @@ void benchmark(Host& host, std::ostream& output) {
     if (!host.ui().apply_settings(settings)) throw std::logic_error("Invalid post-benchmark settings");
     host.ui().cancel_input();
     host.frame(scene_time, step, true);
+    if (samples && !complete) throw std::runtime_error("Incomplete GPU timestamp samples. See frames.csv.");
 }
 
-void soak(Host& host, unsigned seconds, std::ostream& output) {
+void soak(Host& host, unsigned seconds, std::ostream& output, unsigned recovery_interval) {
+    const auto period = std::chrono::seconds(recovery_interval);
+    if (recovery_interval != 0 && !host.renderer().debug_layer()) {
+        throw std::runtime_error("Recovery soak requires the D3D11 debug layer");
+    }
     auto& ui = host.ui();
     ui.set_visible(true);
     for (int frame = 0; frame < 24; ++frame) host.frame(scene_time, step, true);
@@ -214,7 +269,8 @@ void soak(Host& host, unsigned seconds, std::ostream& output) {
     const auto end = started + std::chrono::seconds(seconds);
     auto next_log = started;
     auto next_change = started;
-    unsigned frames{}, changes{}, max_tracks{}, occluded{};
+    auto next_recovery = started + period;
+    unsigned frames{}, changes{}, max_tracks{}, occluded{}, recovered{};
     output << "\nSoak using Present and bounded resize/visibility changes:\n";
     while (Clock::now() < end) {
         if (Clock::now() >= next_change) {
@@ -226,6 +282,21 @@ void soak(Host& host, unsigned seconds, std::ostream& output) {
             settings.accent.animated = phase == 1;
             settings.blur = phase == 0 ? 30.0f : 60.0f;
             if (!ui.apply_settings(settings)) throw std::logic_error("Invalid soak settings");
+        }
+        if (recovery_interval != 0 && Clock::now() >= next_recovery) {
+            if (host.renderer().debug_issues() != 0) throw std::runtime_error("D3D11 diagnostics before recovery");
+            const auto settings = ui.settings();
+            const bool visible = ui.visible();
+            host.recreate_graphics(/*recreate_context=*/true);
+            if (host.retired_device_objects() != 0u || !host.renderer().debug_layer()) {
+                throw std::runtime_error("Recovery retained GPU objects or diagnostics are unavailable");
+            }
+            if (ImGui::GetFrameCount() != 0 || ui.settings() != settings || ui.visible() != visible) {
+                throw std::runtime_error("Recovery did not replace the context or retain GUI state");
+            }
+            SendMessageW(host.window(), WM_SETFOCUS, 0, 0);
+            output << std::format("Recovery {} passed at frame {}, retired GPU objects 0.\n", ++recovered, frames);
+            next_recovery = Clock::now() + period;
         }
         const float elapsed = std::chrono::duration<float>(Clock::now() - started).count();
         host.frame(elapsed, step, true);
@@ -242,12 +313,14 @@ void soak(Host& host, unsigned seconds, std::ostream& output) {
         Sleep(3);
     }
     if (frames < std::min(seconds * 16u, 60u) || changes < 2 || max_tracks >= 160 ||
+        (recovery_interval != 0 && recovered < 2) ||
         host.renderer().debug_issues() != 0) {
         throw std::runtime_error("Soak failed the workload, draw lifetime or diagnostics checks");
     }
     output << std::format("PASS {} frames in {:.1f}s, {} state changes, {} occluded presents, peak {} tracks, final {}.\n",
                           frames, std::chrono::duration<double>(Clock::now() - started).count(), changes,
                           occluded, max_tracks, memory_text(memory(host)));
+    if (recovery_interval != 0) output << std::format("PASS {} DX11 device and ImGui context recreations.\n", recovered);
 }
 
 } // namespace nfs::host

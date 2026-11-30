@@ -26,6 +26,8 @@ cmake --install out/ninja --config Release --component internal_gui --prefix out
 
 Компонент `internal_gui` подготавливает ASI, шрифты и конфигурацию в отдельной папке. [Установка в игру через Ultimate ASI Loader](docs/InternalIntegration.md#сборка-и-установка)
 
+Для проекта MSBuild используйте `cmake --preset vs2026`, затем `cmake --build out/vs2026-v145 --config Release` и `ctest --test-dir out/vs2026-v145 -C Release --output-on-failure`.
+
 ### Test Host
 
 После стандартной сборки запустите тесты и стенд.
@@ -76,5 +78,20 @@ $qa.ExitCode
 ~~~
 
 `--verify <папка> --soak 45 --record` запускает дополнительный 45-секундный прогон и сохраняет последовательность фактических кадров. `-DNFS_GUI_ANALYZE=ON` включает статический анализ MSVC для собственных исходников.
+
+### Длительные проверки Test Host
+
+Запускайте замеры по одному из Release. Каждый запуск получает отдельную папку с результатами и использует исходные настройки стенда.
+
+~~~powershell
+$guiHost = '.\out\ninja\runtime\Release\NFS2015GuiHost.exe'
+$benchmark = Start-Process $guiHost -ArgumentList '--benchmark', 'out\qa-benchmark', '1536' -WindowStyle Hidden -Wait -PassThru
+$benchmark.ExitCode
+$soak = Start-Process $guiHost -ArgumentList '--recovery-soak', 'out\qa-recovery', '600' -WindowStyle Hidden -Wait -PassThru
+$soak.ExitCode
+~~~
+
+- `--benchmark` принимает от 1 до 3000 кадров на профиль. `benchmark.txt` содержит перцентили, а `frames.csv` — время CPU и GPU, состояние GPU-замера и объём графической работы по каждому кадру. Замер выполняется без Present. Неполные GPU-данные приводят к ненулевому коду выхода с причинами в CSV.
+- `--recovery-soak` принимает от 5 до 1800 секунд. Стенд выполняет Present, меняет размеры и режимы меню, периодически пересоздаёт DX11-устройство и ImGui-контекст. Нужен отладочный слой D3D11. `recovery-soak.txt` сохраняет результат каждой проверки освобождения ресурсов и периодические замеры памяти.
 
 [Первая итерация Stage 01](docs/Stage01.md) · [Сторонние компоненты](THIRD_PARTY_NOTICES.md)
