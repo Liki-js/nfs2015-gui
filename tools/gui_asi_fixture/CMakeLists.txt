@@ -9,7 +9,7 @@ add_subdirectory("${project_root}" project EXCLUDE_FROM_ALL)
 set(fixture_runtime "${CMAKE_CURRENT_BINARY_DIR}/runtime/$<CONFIG>")
 
 add_executable(gui_asi_fixture launcher.cpp)
-target_compile_features(gui_asi_fixture PRIVATE cxx_std_20)
+target_compile_features(gui_asi_fixture PRIVATE cxx_std_23)
 target_compile_options(gui_asi_fixture PRIVATE /W4 /permissive- /utf-8)
 target_compile_definitions(gui_asi_fixture PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 target_link_libraries(gui_asi_fixture PRIVATE shell32)

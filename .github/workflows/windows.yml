@@ -15,6 +15,16 @@ jobs:
       - name: Build and verify with the pinned Windows toolchain
         shell: pwsh
         run: |
+          function Build-Verified([string]$Directory, [string]$Configuration) {
+            $buildOutput = cmake --build $Directory --config $Configuration --parallel 2>&1
+            $buildExit = $LASTEXITCODE
+            $buildOutput | Write-Output
+            if ($buildExit -ne 0) { exit $buildExit }
+            if ($buildOutput -match '\bD(9002|9025)\b') {
+              throw "MSVC ignored or replaced a command-line option in $Directory ($Configuration)."
+            }
+          }
+
           ./.github/scripts/Enter-WindowsBuild.ps1
           $build = 'out/ninja'
           if ($env:CL -or $env:_CL_) { throw 'Unexpected CL or _CL_ in the build environment.' }
@@ -22,17 +32,15 @@ jobs:
           New-Item -ItemType File -Force "$build/.cmake/api/v1/query/codemodel-v2" | Out-Null
           cmake --preset ninja -DBUILD_TESTING=ON
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./cmake/VerifyCompileMode.ps1 -BuildDirectory $build -Standard 20
+          ./cmake/VerifyCompileMode.ps1 -BuildDirectory $build -Standard 23
           foreach ($config in 'Debug','Release') {
             ./cmake/VerifyTestLinks.ps1 -BuildDirectory $build -Configuration $config
-            cmake --build $build --config $config --parallel
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Build-Verified $build $config
             ctest --test-dir $build -C $config --output-on-failure --no-tests=error -R '^(gui\.core|feature\.frame_rate|settings\.storage|game\.(keyboard|lifecycle))$'
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           $fixture = 'out/asi-fixture'
           cmake -S tools/gui_asi_fixture -B $fixture -G 'Ninja Multi-Config' -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./cmake/VerifyCompileMode.ps1 -BuildDirectory $fixture -Standard 20
-          cmake --build $fixture --config Release --parallel
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./cmake/VerifyCompileMode.ps1 -BuildDirectory $fixture -Standard 23
+          Build-Verified $fixture Release

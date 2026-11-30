@@ -16,7 +16,7 @@
 
 ## Сборка и запуск
 
-Откройте x64 Developer PowerShell для Visual Studio 2026 с нагрузкой **Desktop development with C++**. Зафиксированная среда сборки C++20 использует Build Tools **18.12.1**, MSVC **14.52.37029** (v145), Windows SDK **10.0.28000.2957**, CMake **4.5.1** и Ninja **1.13.2**. В Developer Shell SDK выбирается по каталогу `10.0.28000.0`, а MSVC по каталогу `14.52.37025`. [Версии и источники пакетов](cmake/WindowsToolchain.json)
+Откройте x64 Developer PowerShell для Visual Studio 2026 с нагрузкой **Desktop development with C++**. Сборка использует стабильный режим C++23 (`/std:c++23`). Зафиксированная среда использует Build Tools **18.12.1**, MSVC **14.52.37029** (v145), Windows SDK **10.0.28000.2957**, CMake **4.5.1** и Ninja **1.13.2**. В Developer Shell SDK выбирается по каталогу `10.0.28000.0`, а MSVC по каталогу `14.52.37025`. [Версии и источники пакетов](cmake/WindowsToolchain.json)
 
 ~~~powershell
 cmake --preset ninja
