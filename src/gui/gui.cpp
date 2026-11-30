@@ -45,6 +45,8 @@ void Gui::init(const std::filesystem::path& fonts, Log& log) {
     // Keep press/release events ordered when a fast native message burst reaches one frame.
     io.ConfigInputTrickleEventQueue = true;
     theme_.init(fonts, log);
+    content_scrollbar_ = 0;
+    scroll_restore_layouts_ = content_scroll_y_ > 0.0f ? 2u : 0u;
 }
 
 void Gui::configure(ImVec2 display_size, float dpi_scale) {
@@ -334,7 +336,17 @@ void Gui::draw(ImTextureID blurred_scene, bool effects) {
             ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_NavFlattened, child_flags);
         auto* content = ImGui::GetCurrentWindow();
         content_scrollbar_ = content->ScrollbarY ? ImGui::GetWindowScrollbarID(content, ImGuiAxis_Y) : 0;
-        if (show_body && !active_category.pages.empty()) (this->*active_category.pages[page_].draw)(widgets);
+        if (show_body) {
+            if (!active_category.pages.empty()) (this->*active_category.pages[page_].draw)(widgets);
+            const float scroll_y = ImGui::GetScrollY();
+            if (scroll_restore_layouts_ != 0) {
+                // The first layout measures the content. The next includes the scrollbar.
+                if (scroll_y != content_scroll_y_) ImGui::SetScrollY(content_scroll_y_);
+                --scroll_restore_layouts_;
+            } else {
+                content_scroll_y_ = scroll_y;
+            }
+        }
         ImGui::EndChild();
         ImGui::PopStyleColor();
         ImGui::PopStyleVar();

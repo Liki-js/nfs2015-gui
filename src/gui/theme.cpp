@@ -30,6 +30,8 @@ ImFont* load_font(const std::filesystem::path& path) {
 } // namespace
 
 void Theme::init(const std::filesystem::path& fonts, Log& log) {
+    // The current context needs its own style even if the layout scale is unchanged.
+    style_applied_ = false;
     ImGuiIO& io = ImGui::GetIO();
     auto* body = load_font(fonts / "Barlow-Medium.ttf");
     headings_ = load_font(fonts / "Barlow-SemiBold.ttf");
@@ -44,8 +46,7 @@ void Theme::init(const std::filesystem::path& fonts, Log& log) {
 }
 
 void Theme::update(float scale) {
-    if (scale_ == scale) return;
-    scale_ = scale;
+    if (style_applied_ && scale_ == scale) return;
     ImGuiStyle style{};
     ImGui::StyleColorsDark(&style);
     style.FontSizeBase = m.body_font;
@@ -67,7 +68,9 @@ void Theme::update(float scale) {
     style.HoverFlagsForTooltipMouse = ImGuiHoveredFlags_Stationary | ImGuiHoveredFlags_DelayNormal;
     style.DisabledAlpha = 0.55f;
     style.ScaleAllSizes(scale);
-    // ImGui truncates scaled sizes, which would hide the software cursor below 100%.
+    // ImGui truncates scaled sizes, so keep the minimum window and cursor sizes valid.
+    style.WindowMinSize.x = std::max(1.0f, style.WindowMinSize.x);
+    style.WindowMinSize.y = std::max(1.0f, style.WindowMinSize.y);
     style.MouseCursorScale = std::max(1.0f, style.MouseCursorScale);
 
     auto* colors = style.Colors;
@@ -87,6 +90,8 @@ void Theme::update(float scale) {
     colors[ImGuiCol_ScrollbarGrabActive] = vector(p.secondary);
     colors[ImGuiCol_NavCursor] = vector(p.secondary);
     ImGui::GetStyle() = style;
+    scale_ = scale;
+    style_applied_ = true;
 }
 
 ImU32 Theme::ink(Rgba color) const { return ImGui::GetColorU32(vector(color)); }

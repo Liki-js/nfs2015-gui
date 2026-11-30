@@ -40,7 +40,7 @@ public:
     void run(int show_command);
     void frame(float scene_time, float fixed_seconds = 0, bool effects = true);
     void set_client_size(unsigned width, unsigned height);
-    void recreate_graphics();
+    void recreate_graphics(bool recreate_context = false);
     void toggle_display_mode();
     void set_scene(TestScene scene) { scene_ = scene; }
 
@@ -54,6 +54,8 @@ public:
 private:
     static LRESULT CALLBACK dispatch(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
     LRESULT message(UINT message, WPARAM wparam, LPARAM lparam);
+    void init_context();
+    void release_context();
     void release_graphics();
     void init_graphics(unsigned width, unsigned height);
     void recover_loss(HRESULT result);
@@ -61,6 +63,7 @@ private:
     HINSTANCE instance_;
     Log& log_;
     RendererOptions options_;
+    std::filesystem::path fonts_;
     features::PresentFrameRateSource frame_rate_source_;
     const features::FrameRate frame_rate_;
     gui::Gui gui_;

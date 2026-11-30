@@ -123,11 +123,7 @@ Host::Host(HINSTANCE instance, Settings settings, RendererOptions options, Log& 
 Host::~Host() {
     if (window_ && GetCapture() == window_) ReleaseCapture();
     release_graphics();
-    if (platform_ready_) {
-        platform_ready_ = false;
-        ImGui_ImplWin32_Shutdown();
-    }
-    if (context_) ImGui::DestroyContext(context_);
+    release_context();
     if (window_) DestroyWindow(window_);
     if (window_class_) UnregisterClassW(class_name, instance_);
 }
@@ -168,14 +164,30 @@ void Host::initialize(const std::filesystem::path& assets, bool verification) {
     GetClientRect(window_, &client);
     queued_width_ = static_cast<unsigned>(client.right), queued_height_ = static_cast<unsigned>(client.bottom);
 
-    IMGUI_CHECKVERSION();
-    context_ = ImGui::CreateContext();
-    gui_.init(assets / "fonts", log_);
-    platform_ready_ = ImGui_ImplWin32_Init(window_);
-    if (!platform_ready_) throw std::runtime_error("ImGui Win32 backend initialization failed");
+    fonts_ = assets / "fonts";
+    init_context();
     init_graphics(queued_width_, queued_height_);
     input_.ready(window_);
     log_.info(std::format("ImGui {} initialized; display scale {:.2f}; Win32 input ready", IMGUI_VERSION, dpi_scale_));
+}
+
+void Host::init_context() {
+    IMGUI_CHECKVERSION();
+    context_ = ImGui::CreateContext();
+    gui_.init(fonts_, log_);
+    platform_ready_ = ImGui_ImplWin32_Init(window_);
+    if (!platform_ready_) throw std::runtime_error("ImGui Win32 backend initialization failed");
+}
+
+void Host::release_context() {
+    if (platform_ready_) {
+        platform_ready_ = false;
+        ImGui_ImplWin32_Shutdown();
+    }
+    if (context_) {
+        ImGui::DestroyContext(context_);
+        context_ = nullptr;
+    }
 }
 
 void Host::init_graphics(unsigned width, unsigned height) {
@@ -195,16 +207,20 @@ void Host::release_graphics() {
     renderer_.reset();
 }
 
-void Host::recreate_graphics() {
+void Host::recreate_graphics(bool recreate_context) {
     const unsigned width = renderer_->width(), height = renderer_->height();
-    gui_.cancel_input();
+    if (recreate_context) SendMessageW(window_, WM_CANCELMODE, 0, 0);
+    else gui_.cancel_input();
     dx11::ComPtr<ID3D11Device> retired;
     if (verification_ && renderer_->debug_layer()) retired = &renderer_->device();
     release_graphics();
-    if (retired) retired_device_objects_ = live_graphics_objects(*retired.Get());
+    if (recreate_context) release_context();
+    retired_device_objects_ = retired ? live_graphics_objects(*retired.Get()) : std::nullopt;
     retired.Reset();
+    if (recreate_context) init_context();
     init_graphics(width, height);
-    log_.info("Recreated DX11 device and ImGui renderer; retained GUI state");
+    log_.info(recreate_context ? "Recreated DX11 device and ImGui context; retained GUI state" :
+                                "Recreated DX11 device and ImGui renderer; retained GUI state");
 }
 
 void Host::recover_loss(HRESULT result) {

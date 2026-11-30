@@ -966,6 +966,167 @@ void exercise_frame_rate(Host& host, Driver& driver, FrameRateFixture& source,
               "General remains interactive when the source throws. Statistics recovers with fresh data published while closed.\n";
 }
 
+void exercise_context_recovery(Host& host, Driver& driver, const std::filesystem::path& evidence,
+                               std::ostream& report) {
+    auto& ui = host.ui();
+    const auto saved = ui.settings();
+    auto settings = saved;
+    settings.accent = {rgb8(92, 198, 223)};
+    settings.blur = 42.0f;
+    settings.opacity = 77.0f;
+    settings.animation_speed = 1.25f;
+    settings.position_x = 0.62f;
+    settings.position_y = 0.38f;
+    settings.menu_key = VK_F9;
+    require(ui.apply_settings(settings), "Could not apply the recovery fixture");
+    driver.frames(16);
+    driver.click("Test checkbox");
+    driver.click("Test button");
+    const auto preview = ui.preview();
+
+    const auto recreate = [&] {
+        require(host.renderer().debug_issues() == 0, "D3D11 reported a problem before context recovery");
+        host.recreate_graphics(/*recreate_context=*/true);
+        require(ImGui::GetFrameCount() == 0 && !driver.popup(), "ImGui context or popup survived recovery");
+        const auto retained = host.retired_device_objects();
+        require(!retained || *retained == 0, "Context recovery left resources on the retired device");
+        const auto& current = ui.preview();
+        require(ui.visible() && ui.settings() == settings && current.checkbox == preview.checkbox &&
+                current.test_float == preview.test_float && current.test_integer == preview.test_integer &&
+                current.color == preview.color && current.selection == preview.selection &&
+                current.actions == preview.actions, "Context recovery lost GUI state or committed settings");
+        SendMessageW(host.window(), WM_SETFOCUS, 0, 0);
+    };
+    const auto check_style = [&](unsigned dpi) {
+        const float scale = settings.scale * (static_cast<float>(dpi) / 96.0f);
+        const auto& style = ImGui::GetStyle();
+        require(style.FontSizeBase == 15.0f && style.FontScaleDpi == scale &&
+                style.WindowPadding.x == std::floor(10.0f * scale) &&
+                style.ItemSpacing.y == std::floor(5.0f * scale) &&
+                style.PopupRounding == std::floor(9.0f * scale) &&
+                style.ScrollbarSize == std::floor(7.0f * scale) &&
+                style.WindowMinSize.x >= 1.0f && style.WindowMinSize.y >= 1.0f,
+                std::format("Theme style was lost or accumulated at UI scale {:.2f}, DPI {}", settings.scale, dpi));
+        const auto& io = ImGui::GetIO();
+        const auto& atlas = *io.Fonts;
+        require(atlas.Fonts.Size == 2 && io.FontDefault == atlas.Fonts[0] &&
+                atlas.Fonts[0]->OwnerAtlas == &atlas && atlas.Fonts[1]->OwnerAtlas == &atlas &&
+                atlas.TexData && atlas.TexData->Status == ImTextureStatus_OK &&
+                atlas.TexData->GetTexID() != ImTextureID_Invalid,
+                "The current ImGui context did not load both bundled fonts and upload their atlas");
+        dx11::ComPtr<ID3D11Device> atlas_device;
+        // The DX11 backend publishes an ID3D11ShaderResourceView as the texture ID.
+        reinterpret_cast<ID3D11ShaderResourceView*>(atlas.TexData->GetTexID())->GetDevice(&atlas_device);
+        require(atlas_device.Get() == &host.renderer().device(), "The font texture belongs to a retired device");
+    };
+    const auto settle = [&] {
+        driver.move(10, 10);
+        driver.frames(24);
+    };
+    const auto capture = [&](Bounds combo, unsigned dpi) {
+        settle();
+        require(!driver.popup(), "A popup was still open before the recovery click");
+        check_style(dpi);
+        const auto bounds = driver.bounds("Test combo box");
+        require(bounds.min == combo.min && bounds.max == combo.max,
+                "Context recovery or a DPI round trip moved the combo box");
+        auto menu = host.renderer().capture();
+        driver.click((combo.min.x + combo.max.x) * 0.5f, combo.min.y + 2.0f);
+        require(driver.popup(), "A click at the original combo bounds missed after context recovery");
+        settle();
+        return std::array{std::move(menu), host.renderer().capture()};
+    };
+    const auto same_frames = [&](const std::array<Pixels, 2>& before, const std::array<Pixels, 2>& after, unsigned dpi) {
+        for (std::size_t index = 0; index < before.size(); ++index) {
+            if (before[index].rgba == after[index].rgba) continue;
+            const auto label = index == 0 ? "menu" : "popup";
+            before[index].save(evidence / std::format("recovery-{}-expected.png", label));
+            after[index].save(evidence / std::format("recovery-{}-actual.png", label));
+            throw std::runtime_error(std::format("Recovery {} pixels differ at UI scale {:.2f}, DPI {}", label,
+                                                 settings.scale, dpi));
+        }
+    };
+
+    for (const float scale : {1.0f, 0.85f, 1.5f}) {
+        settings.scale = scale;
+        require(ui.apply_settings(settings), "Could not set the interface scale for context recovery");
+        // Start the reference with the same glyph-loading sequence as the recovered context.
+        recreate();
+        driver.dpi(96);
+        const auto combo = driver.bounds("Test combo box");
+        const auto baseline = capture(combo, 96);
+        for (int repeat = 0; repeat < 2; ++repeat) {
+            recreate();
+            same_frames(baseline, capture(combo, 96), 96);
+        }
+        driver.click(10, 10);
+        driver.dpi(120);
+        check_style(120);
+        const auto high_dpi_combo = driver.bounds("Test combo box");
+        recreate();
+        const auto high_dpi = capture(high_dpi_combo, 120);
+        recreate();
+        same_frames(high_dpi, capture(high_dpi_combo, 120), 120);
+        driver.click(10, 10);
+        driver.dpi(96);
+        capture(combo, 96);
+        baseline[1].save(evidence / std::format("context-recovery-{}.png", std::lround(scale * 100)));
+        driver.click(10, 10);
+    }
+
+    for (const auto [height, dpi] : {std::pair{485u, 96u}, {900u, 120u}}) {
+        host.set_client_size(1280, height);
+        driver.dpi(dpi);
+        settle();
+        const auto panel = ui.panel_rect();
+        driver.wheel(panel.z - 83, panel.w - 65, WHEEL_DELTA * 12);
+        require(!driver.visible("Interface scale"), "The recovery scroll fixture did not start above the lower settings");
+        driver.wheel(panel.z - 83, panel.w - 65, -WHEEL_DELTA * 12);
+        require(driver.visible("Interface scale"), std::format("Could not scroll to the lower settings at DPI {}", dpi));
+        const auto scrolled = driver.bounds("Interface scale");
+        recreate();
+        settle();
+        require(driver.visible("Interface scale"), "Context recovery reset the content scroll");
+        const auto restored = driver.bounds("Interface scale");
+        require(restored.min == scrolled.min && restored.max == scrolled.max,
+                std::format("Context recovery moved the scrolled settings at DPI {}", dpi));
+    }
+
+    host.set_client_size(1280, 800);
+    driver.dpi(96);
+    settings.scale = 1.0f;
+    require(ui.apply_settings(settings), "Could not prepare a scale edit before context recovery");
+    settle();
+    const auto edit = driver.bounds("Interface scale");
+    const float x = std::lerp(edit.min.x, edit.max.x, 0.67f), y = (edit.min.y + edit.max.y) * 0.5f;
+    driver.move(x, y);
+    driver.frames();
+    driver.down(x, y);
+    driver.frames(3);
+    require(ImGui::GetActiveID() && ui.settings() == settings, "The scale fixture did not hold an uncommitted edit");
+    recreate();
+    driver.up(x, y);
+    settle();
+    require(ui.settings() == settings && ImGui::GetActiveID() == 0 && !ImGui::GetIO().MouseDown[0] &&
+            GetCapture() != host.window(), "A late release after context recovery applied a draft or kept capture");
+
+    driver.click("Statistics");
+    require(!driver.visible("Test checkbox"), "Could not select Statistics before context recovery");
+    recreate();
+    settle();
+    require(driver.visible("Statistics") && !driver.visible("Test checkbox"), "Context recovery reset the selected page");
+    driver.key(VK_F9);
+    require(!ui.visible(), "The restored menu hotkey could not close the menu");
+    driver.key(VK_F9);
+    require(ui.visible() && !driver.visible("Test checkbox"), "The restored menu hotkey lost the selected page");
+    driver.click("General");
+    require(driver.visible("Test checkbox") && ui.apply_settings(saved), "Could not restore the settings after context recovery");
+    settle();
+    report << "PASS Nineteen ImGui context and DX11 device recreations at 85%, 100%, 150% interface scale and synthetic 96/120 DPI. "
+              "Pixel-identical menu and popup, unchanged click positions, new font atlases, preserved settings, navigation and scroll, "
+              "and cancellation of an unfinished scale edit.\n";
+}
+
 void capture_motion(Host& host, Driver& driver, const std::filesystem::path& evidence, std::ostream& report) {
     const auto clips = evidence / "frames";
     std::filesystem::create_directories(clips);
@@ -1024,6 +1185,7 @@ void verify(Host& host, const std::filesystem::path& evidence, Log& log, Verific
     if (options.record) capture_motion(host, driver, evidence, report);
     exercise_settings_contract(host, driver, report);
     exercise_frame_rate(host, driver, frame_rate_source, evidence, report);
+    exercise_context_recovery(host, driver, evidence, report);
     host.ui().watch({});
     benchmark(host, report);
     if (options.soak_seconds != 0) soak(host, options.soak_seconds, report);

@@ -65,6 +65,7 @@ public:
 private:
     ImFont* headings_{};
     float scale_{};
+    bool style_applied_{};
 };
 
 ImVec4 vector(Rgba color);

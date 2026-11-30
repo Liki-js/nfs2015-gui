@@ -59,6 +59,8 @@ private:
     HueClock accent_clock_;
     WidgetObserver observer_;
     ImGuiID content_scrollbar_{};
+    float content_scroll_y_{};
+    unsigned scroll_restore_layouts_{};
     ImVec2 display_size_{};
     std::optional<Drag> drag_;
     ImVec4 panel_{};
