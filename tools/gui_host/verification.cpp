@@ -73,10 +73,23 @@ public:
     }
     void key(WPARAM vk) {
         const LPARAM scan = static_cast<LPARAM>(MapVirtualKeyW(static_cast<UINT>(vk), MAPVK_VK_TO_VSC)) << 16;
-        SendMessageW(host_.window(), WM_KEYDOWN, vk, 1 | scan);
+        unmodified_key_message(WM_KEYDOWN, vk, 1 | scan);
         frames();
-        SendMessageW(host_.window(), WM_KEYUP, vk, 1 | scan | (1LL << 30) | (1LL << 31));
+        unmodified_key_message(WM_KEYUP, vk, 1 | scan | (1LL << 30) | (1LL << 31));
         frames(3);
+    }
+    void unmodified_key_message(UINT message, WPARAM vk, LPARAM data) const {
+        std::array<BYTE, 256> original{};
+        require(GetKeyboardState(original.data()) != 0, "Could not read the test thread keyboard state");
+        auto unmodified = original;
+        // A synthetic SendMessage leaves the input queue's modifier state intact.
+        for (const int modifier : {VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL,
+                                   VK_MENU, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN}) {
+            unmodified[modifier] &= 0x7f;
+        }
+        require(SetKeyboardState(unmodified.data()) != 0, "Could not isolate the synthetic key modifiers");
+        SendMessageW(host_.window(), message, vk, data);
+        require(SetKeyboardState(original.data()) != 0, "Could not restore the test thread keyboard state");
     }
     void wheel(float x, float y, short amount) {
         move(x, y);
@@ -698,13 +711,15 @@ void exercise_input_and_layout(Host& host, Driver& driver, const std::filesystem
     driver.click("Edit accent color");
     driver.frames(12);
     require(driver.popup(), "Accent popup did not open");
-    SendMessageW(hwnd, WM_KEYDOWN, VK_INSERT, 1);
+    driver.unmodified_key_message(WM_KEYDOWN, VK_INSERT, 1);
     driver.frames();
-    for (int repeat = 0; repeat < 20; ++repeat) SendMessageW(hwnd, WM_KEYDOWN, VK_INSERT, 1 | (1LL << 30));
+    for (int repeat = 0; repeat < 20; ++repeat) {
+        driver.unmodified_key_message(WM_KEYDOWN, VK_INSERT, 1 | (1LL << 30));
+    }
     driver.frames(13);
     require(!ui.visible() && !ui.needs_blur() && !driver.popup() && GetCapture() != hwnd,
             "Held Insert repeated, retained a popup/capture, or kept the GPU blur active");
-    SendMessageW(hwnd, WM_KEYUP, VK_INSERT, 1 | (1LL << 30) | (1LL << 31));
+    driver.unmodified_key_message(WM_KEYUP, VK_INSERT, 1 | (1LL << 30) | (1LL << 31));
     driver.key(VK_INSERT);
     driver.frames(12);
     require(ui.visible() && ui.visibility() == 1.0f, "Insert could not reopen menu after cancellation");
