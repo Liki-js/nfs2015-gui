@@ -25,7 +25,10 @@ public:
     void bind(IDXGISwapChain& chain);
     void release_device() noexcept;
     void render(IDXGISwapChain& chain, HWND window, WindowInput& input);
-    [[nodiscard]] bool single_threaded_device() const { return single_threaded_device_; }
+    [[nodiscard]] bool bound() const { return device_.Get() != nullptr; }
+    [[nodiscard]] bool can_transfer_owner() const {
+        return !device_ || (!single_threaded_device_ && multithread_ && multithread_->GetMultithreadProtected());
+    }
     [[nodiscard]] bool device_removed() const { return device_ && FAILED(device_->GetDeviceRemovedReason()); }
     [[nodiscard]] bool active() const { return gui_.visible() || gui_.visibility() >= 0.002f; }
 

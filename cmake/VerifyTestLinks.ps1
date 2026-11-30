@@ -24,6 +24,7 @@ $standardLibraries = @(
 $testLibraries = [ordered]@{
     nfs_gui_core_tests = @('nfs_core.lib', 'nfs_settings.lib')
     nfs_frame_rate_tests = @('nfs_frame_rate.lib')
+    nfs_game_lifecycle_tests = @()
     nfs_settings_storage_tests = @('nfs_core.lib', 'nfs_settings.lib', 'nfs_settings_win32.lib')
     nfs_game_input_tests = @(
         'nfs_core.lib', 'nfs_settings.lib', 'nfs_frame_rate.lib', 'nfs_log_win32.lib', 'nfs_ui.lib',

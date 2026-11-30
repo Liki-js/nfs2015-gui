@@ -22,4 +22,4 @@ jobs:
       - name: Build Internal ASI, Test Host and tests in Release
         run: cmake --build out/vs2022 --config Release --parallel
       - name: Run tests without a graphics device
-        run: ctest --test-dir out/vs2022 -C Release --output-on-failure --no-tests=error -R '^(gui\.core|feature\.frame_rate|settings\.storage|game\.keyboard)$'
+        run: ctest --test-dir out/vs2022 -C Release --output-on-failure --no-tests=error -R '^(gui\.core|feature\.frame_rate|settings\.storage|game\.(keyboard|lifecycle))$'

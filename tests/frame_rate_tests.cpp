@@ -93,6 +93,18 @@ void session_lifecycle() {
     require(has_status(feature.read(start + 3s), FrameRateStatus::error), "A capture failure did not publish Error");
     record_half_second(source, second, start + 3500ms, 45);
     require(fps(feature.read(start + 4s)) == 90.0, "A failed capture prevented future samples");
+
+    source.pause(first);
+    source.pause(second);
+    require(source.session() == second && fps(feature.read(start + 5s)) == 90.0 &&
+            has_status(feature.read(start + 6s), FrameRateStatus::stale),
+            "Occlusion reset the valid session or discarded its last sample");
+    source.record(second, start + 6100ms);
+    require(has_status(feature.read(start + 6100ms), FrameRateStatus::stale),
+            "The first visible presentation improperly made the stale rate current");
+    record_half_second(source, second, start + 6100ms, 30);
+    require(fps(feature.read(start + 6600ms)) == 60.0 && source.session() == second,
+            "Resuming counted an occluded interval or replaced the FPS session");
 }
 
 class StubSource final : public FrameRateSource {

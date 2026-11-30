@@ -50,7 +50,7 @@ void PresentFrameRateSource::record(Session session, FrameRateClock::time_point 
         }
     }
     if (!last_present_ || expired(*last_present_, completed)) {
-        if (!last_present_) latest_ = FrameRateStatus::waiting;
+        if (!last_present_ && std::holds_alternative<FrameRateStatus>(latest_)) latest_ = FrameRateStatus::waiting;
         last_present_ = completed;
         window_start_ = completed;
         intervals_ = 0;
@@ -69,6 +69,13 @@ void PresentFrameRateSource::record(Session session, FrameRateClock::time_point 
 
 void PresentFrameRateSource::interrupt(Session session, FrameRateStatus status) noexcept {
     if (session_ == session) reset_window(status);
+}
+
+void PresentFrameRateSource::pause(Session session) noexcept {
+    if (session_ != session) return;
+    last_present_.reset();
+    intervals_ = 0;
+    if (!std::holds_alternative<FrameRateSample>(latest_)) latest_ = FrameRateStatus::unavailable;
 }
 
 void PresentFrameRateSource::reset_window(FrameRateStatus status) noexcept {

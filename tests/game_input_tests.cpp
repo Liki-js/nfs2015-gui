@@ -7,6 +7,8 @@
 
 namespace {
 
+using namespace nfs::game;
+
 constexpr LPARAM extended = LPARAM{1} << 24;
 constexpr LPARAM alt_down = LPARAM{1} << 29;
 constexpr LPARAM previous_down = LPARAM{1} << 30;
@@ -23,6 +25,7 @@ struct GameKeys {
         unsigned releases{};
     };
     std::array<State, 256> legacy{}, extended_keys{};
+    unsigned moves{}, mouse_presses{}, mouse_releases{}, text{}, raw_packets{};
     State& at(WPARAM key, LPARAM flags) {
         return (flags & extended ? extended_keys : legacy)[key];
     }
@@ -48,25 +51,39 @@ LRESULT CALLBACK game_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpar
             return 0;
         }
     }
+    if (keys) {
+        switch (message) {
+        case WM_MOUSEMOVE: ++keys->moves; break;
+        case WM_LBUTTONDOWN: ++keys->mouse_presses; break;
+        case WM_LBUTTONUP: ++keys->mouse_releases; break;
+        case WM_CHAR: ++keys->text; break;
+        case WM_INPUT: ++keys->raw_packets; break;
+        }
+    }
     return DefWindowProcW(window, message, wparam, lparam);
 }
 
 struct GameWindow {
-    explicit GameWindow(GameKeys& keys)
+    explicit GameWindow(GameKeys& keys, HWND parent = HWND_MESSAGE)
         : hwnd(CreateWindowExW(0, L"NfsGuiInputTest", L"", 0, 0, 0, 32, 32,
-                               HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), &keys)) {
+                               parent, nullptr, GetModuleHandleW(nullptr), &keys)) {
         require(hwnd, "Could not create Win32 input test window");
     }
-    ~GameWindow() { DestroyWindow(hwnd); }
+    ~GameWindow() { if (hwnd) DestroyWindow(hwnd); }
     HWND hwnd;
 };
+
+void attach_input(WindowInput& input, HWND window, WindowOperation operation = {1, 1, WindowAction::attach}) {
+    require(!input.authorize(window, operation), "A missing attachment was authorized");
+    require(input.publish(window, operation) && input.dispatch(operation) && input.completed(operation) &&
+            input.authorize(window, operation), "Could not attach the Win32 input handler");
+}
 
 void keyboard_routes(bool queued) {
     nfs::game::WindowInput input(VK_INSERT);
     GameKeys keys;
     const GameWindow game(keys);
-    input.enable(true);
-    require(input.attach(game.hwnd) && input.ready(game.hwnd), "Could not attach real game input handler");
+    attach_input(input, game.hwnd);
     SendMessageW(game.hwnd, WM_SETFOCUS, 0, 0);
     const auto key = [&](UINT message, WPARAM value, LPARAM flags = 0) {
         if (queued) {
@@ -158,8 +175,7 @@ void mouse_close_routes() {
     nfs::game::WindowInput input(VK_INSERT);
     GameKeys keys;
     const GameWindow game(keys);
-    input.enable(true);
-    require(input.attach(game.hwnd) && input.ready(game.hwnd), "Could not attach the mouse-close test window");
+    attach_input(input, game.hwnd);
     SendMessageW(game.hwnd, WM_SETFOCUS, 0, 0);
     const auto toggle = [&] {
         SendMessageW(game.hwnd, WM_KEYDOWN, VK_INSERT, 1);
@@ -200,6 +216,104 @@ void mouse_close_routes() {
             "Mouse close changed the routing of a held gameplay or menu key");
     toggle();
     require(input.open(), "Insert could not reopen the menu after mouse close");
+}
+
+void window_operations_and_disabled_input() {
+    WindowInput input(VK_INSERT);
+    GameKeys keys;
+    const GameWindow game(keys, nullptr);
+    RuntimeLifecycle lifecycle;
+    using enum RuntimeState;
+    require(lifecycle.transition(binding, 1), "Could not start the window binding");
+    const auto generation = lifecycle.binding();
+    const auto attach = lifecycle.request(generation, WindowAction::attach).value();
+    require(input.publish(game.hwnd, attach) && input.dispatch(attach) && input.completed(attach) &&
+            lifecycle.confirm(attach) && lifecycle.transition(ready, 2) && input.authorize(game.hwnd, attach),
+            "The window did not complete attachment");
+    const UINT message = RegisterWindowMessageW(L"NFS2015Gui.InstallSubclass");
+    const auto key = [&](UINT msg, WPARAM value, LPARAM flags = 0) {
+        SendMessageW(game.hwnd, msg, value, flags | 1);
+    };
+    const auto open = [&] {
+        SendMessageW(game.hwnd, WM_SETFOCUS, 0, 0);
+        key(WM_KEYDOWN, VK_INSERT);
+        key(WM_KEYUP, VK_INSERT, released);
+        require(input.open(), "Insert did not open the menu in Ready");
+    };
+    const auto suspend = [&](RuntimeTime now) {
+        require(lifecycle.transition(suspended, now), "Could not suspend the window binding");
+        input.revoke();
+        const auto operation = lifecycle.request(generation, WindowAction::cancel).value();
+        require(input.publish(game.hwnd, operation) && input.dispatch(operation), "Could not queue window cancellation");
+        return operation;
+    };
+
+    open();
+    const auto a = suspend(3);
+    require(!input.completed(a) && !input.authorize(game.hwnd, a), "A posted request was treated as completed");
+    MSG queued{};
+    require(PeekMessageW(&queued, game.hwnd, message, message, PM_REMOVE), "Cancel A was not queued");
+    DispatchMessageW(&queued);
+    require(input.completed(a) && lifecycle.confirm(a) && lifecycle.transition(ready, 4) && input.authorize(game.hwnd, a),
+            "Cancel A did not permit the first resume");
+
+    key(WM_KEYDOWN, 'W');
+    open();
+    key(WM_KEYDOWN, 'A');
+    SendMessageW(game.hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(3, 3));
+    require(keys.legacy['W'].presses == 1 && keys.legacy['A'].presses == 0 && keys.mouse_presses == 0 &&
+            GetCapture() == game.hwnd, "The precondition did not exercise menu-owned keys and capture");
+
+    const auto b = suspend(5);
+    SendMessageW(game.hwnd, message, static_cast<WPARAM>(WindowAction::cancel), static_cast<LPARAM>(a.id));
+    require(!input.completed(b) && !input.completed(a) && !input.authorize(game.hwnd, b),
+            "A delayed operation A satisfied the pending cancellation B");
+    require(lifecycle.transition(disabled, lifecycle.deadline()), "Missing ACK did not enter Disabled");
+    const auto cleanup = lifecycle.retire_window(generation);
+    require(input.publish(game.hwnd, cleanup), "Could not invalidate cancellation B in Disabled");
+    // Deliberately drop the release notification. Input must work before any ACK is delivered.
+    const unsigned moves_before = keys.moves;
+    require(PostMessageW(game.hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(5, 5)) != FALSE &&
+            PeekMessageW(&queued, game.hwnd, WM_MOUSEMOVE, WM_MOUSEMOVE, PM_REMOVE) && queued.message == WM_MOUSEMOVE,
+            "The mouse hook consumed a move in Disabled without an ACK");
+    DispatchMessageW(&queued);
+    require(GetCapture() != game.hwnd && keys.moves == moves_before + 1 && !input.completed(cleanup),
+            "The first window dispatch did not pass the mouse through and release capture");
+    key(WM_KEYDOWN, 'A', previous_down);
+    key(WM_KEYUP, 'A', released);
+    key(WM_KEYUP, 'W', released);
+    key(WM_KEYDOWN, VK_INSERT);
+    key(WM_KEYUP, VK_INSERT, released);
+    SendMessageW(game.hwnd, WM_LBUTTONUP, 0, MAKELPARAM(5, 5));
+    SendMessageW(game.hwnd, WM_CHAR, 'A', 1);
+    SendMessageW(game.hwnd, WM_INPUT, RIM_INPUT, 0);
+    require(keys.legacy['A'].presses == 1 && keys.legacy['A'].releases == 1 && keys.legacy['W'].releases == 1 &&
+            !keys.legacy['W'].down && keys.legacy[VK_INSERT].presses == 1 && !input.open() &&
+            keys.mouse_releases == 1 && keys.text == 1 && keys.raw_packets == 1 && !input.completed(cleanup),
+            "Disabled filtered gameplay events before window cleanup completed");
+}
+
+void destroyed_window_rebind() {
+    WindowInput input(VK_INSERT);
+    GameKeys keys;
+    HWND retired{};
+    {
+        const GameWindow first(keys);
+        retired = first.hwnd;
+        attach_input(input, retired);
+        input.revoke();
+        const WindowOperation cancel{1, 2, WindowAction::cancel};
+        require(input.publish(retired, cancel) && input.dispatch(cancel) && !input.completed(cancel),
+                "The window had no pending cancellation before destruction");
+    }
+    require(input.destroyed(1) && !input.authorize(retired, {1, 2, WindowAction::cancel}),
+            "Window destruction did not retire its operation and capture gate");
+    const WindowOperation unreachable{2, 3, WindowAction::attach};
+    require(input.publish(retired, unreachable) && !input.dispatch(unreachable),
+            "A destroyed window accepted an attachment");
+    const GameWindow next(keys);
+    attach_input(input, next.hwnd, {3, 4, WindowAction::attach});
+    require(!input.completed(unreachable) && !input.dispatch(unreachable), "An old attachment survived the new window");
 }
 
 void raw_keyboard_routes() {
@@ -270,6 +384,8 @@ int main() {
         keyboard_routes(false);
         keyboard_routes(true);
         mouse_close_routes();
+        window_operations_and_disabled_input();
+        destroyed_window_rebind();
         raw_keyboard_routes();
         std::cout << "Game and GUI kept their own keyboard sequences.\n";
         return 0;

@@ -43,6 +43,7 @@ public:
     void end_session() noexcept;
     [[nodiscard]] std::optional<Session> session() const noexcept { return session_; }
     void record(Session session, FrameRateClock::time_point completed) noexcept;
+    void pause(Session session) noexcept;
     void interrupt(Session session, FrameRateStatus status) noexcept;
     [[nodiscard]] FrameRateSnapshot snapshot() const noexcept override { return latest_; }
 

@@ -66,62 +66,104 @@ int mouse_button(UINT message, WPARAM wparam) {
 std::atomic<WindowInput*> WindowInput::pending_{};
 std::atomic<WindowInput*> WindowInput::mouse_owner_{};
 
-WindowInput::WindowInput(int menu_key)
+WindowInput::WindowInput(int menu_key, void* context, void (*notify)(void*) noexcept)
     : attach_message_(RegisterWindowMessageW(L"NFS2015Gui.InstallSubclass")),
-      menu_key_(static_cast<WPARAM>(menu_key)) {}
+      menu_key_(static_cast<WPARAM>(menu_key)), context_(context), notify_(notify) {}
 
-bool WindowInput::attach(HWND window) {
-    if (!attach_message_) return false;
-    if (const HWND current = window_.load(std::memory_order_acquire)) {
-        if (current == window) return true;
-        return SendNotifyMessageW(current, attach_message_, detach_message, 0) != FALSE;
+bool WindowInput::publish(HWND window, WindowOperation operation) {
+    const std::scoped_lock lock(operation_mutex_);
+    if (request_ && (operation.id < request_->operation.id ||
+        (operation.id == request_->operation.id && (request_->window != window || request_->operation != operation)))) return false;
+    if (const HWND current = window_.load(std::memory_order_relaxed)) {
+        if (current != window || window_binding_ != operation.binding) return false;
     }
-    DWORD process{};
-    const DWORD thread = GetWindowThreadProcessId(window, &process);
-    if (!thread || process != GetCurrentProcessId()) return false;
-
-    WindowInput* vacant = nullptr;
-    if (!pending_.compare_exchange_strong(vacant, this)) return false;
-    window_.store(window, std::memory_order_release);
-    const HHOOK hook = SetWindowsHookExW(WH_CALLWNDPROC, attach_hook, nullptr, thread);
-    hook_.store(hook, std::memory_order_release);
-    if (hook && SendNotifyMessageW(window, attach_message_, install_message, 0)) return true;
-
-    if (hook) UnhookWindowsHookEx(hook);
-    hook_.store(nullptr, std::memory_order_release);
-    window_.store(nullptr, std::memory_order_release);
-    pending_.store(nullptr, std::memory_order_release);
-    return false;
+    if (!request_ || request_->operation != operation) request_ = Request{window, operation};
+    return true;
 }
 
-void WindowInput::enable(bool value) {
-    if (enabled_.exchange(value) == value || value) return;
-    if (const HWND window = window_.load(std::memory_order_acquire)) {
-        SendNotifyMessageW(window, attach_message_, cancel_message, 0);
+bool WindowInput::dispatch(WindowOperation operation) {
+    if (!attach_message_) return false;
+    HWND window{};
+    bool installed{};
+    {
+        const std::scoped_lock lock(operation_mutex_);
+        if (!request_ || request_->operation != operation) return false;
+        if (request_->delivery != Delivery::pending) return true;
+        window = request_->window;
+        const HWND current = window_.load(std::memory_order_relaxed);
+        if (current && (current != window || window_binding_ != operation.binding)) return false;
+        if (!current) {
+            if (operation.action == WindowAction::detach) {
+                request_->delivery = Delivery::complete;
+                return true;
+            }
+            if (operation.action != WindowAction::attach) return false;
+            DWORD process{};
+            const DWORD thread = GetWindowThreadProcessId(window, &process);
+            if (!thread || process != GetCurrentProcessId()) return false;
+            WindowInput* vacant = nullptr;
+            if (!pending_.compare_exchange_strong(vacant, this)) return false;
+            window_binding_ = operation.binding;
+            window_.store(window, std::memory_order_release);
+            attach_hook_handle_ = SetWindowsHookExW(WH_CALLWNDPROC, attach_hook, nullptr, thread);
+            if (!attach_hook_handle_) {
+                window_.store(nullptr, std::memory_order_release);
+                pending_.store(nullptr, std::memory_order_release);
+                return false;
+            }
+        }
+        installed = ready_.load(std::memory_order_relaxed);
     }
+    const auto action = static_cast<WPARAM>(operation.action);
+    const auto id = static_cast<LPARAM>(operation.id);
+    if (installed) return PostMessageW(window, attach_message_, action, id) != FALSE;
+    // The bootstrap hook relies on a sent notification, which can dispatch synchronously.
+    return SendNotifyMessageW(window, attach_message_, action, id) != FALSE;
+}
+
+bool WindowInput::completed(WindowOperation operation) const {
+    const std::scoped_lock lock(operation_mutex_);
+    return request_ && request_->operation == operation && request_->delivery == Delivery::complete;
+}
+
+bool WindowInput::destroyed(BindingId binding) const {
+    return binding && destroyed_binding_.load(std::memory_order_acquire) == binding;
+}
+
+void WindowInput::discard_bootstrap(HWND window, BindingId binding) {
+    const std::scoped_lock lock(operation_mutex_);
+    if (window_.load(std::memory_order_relaxed) != window || window_binding_ != binding ||
+        ready_.load(std::memory_order_relaxed) || IsWindow(window) ||
+        (request_ && request_->delivery == Delivery::handling)) return;
+    if (const auto hook = std::exchange(attach_hook_handle_, nullptr)) UnhookWindowsHookEx(hook);
+    pending_.store(nullptr, std::memory_order_release);
+    request_.reset();
+    window_.store(nullptr, std::memory_order_release);
+    window_binding_ = 0;
+}
+
+bool WindowInput::authorize(HWND window, WindowOperation operation) {
+    const std::scoped_lock lock(operation_mutex_);
+    if (window_.load(std::memory_order_relaxed) != window || window_binding_ != operation.binding ||
+        !ready_.load(std::memory_order_relaxed) || !request_ || request_->operation != operation ||
+        request_->delivery != Delivery::complete || operation.action == WindowAction::detach) return false;
+    enabled_.store(true, std::memory_order_release);
+    return true;
 }
 
 void WindowInput::request_close(HWND window, UINT_PTR session) {
-    if (session && ready(window)) PostMessageW(window, attach_message_, close_message, static_cast<LPARAM>(session));
+    if (session && window_.load(std::memory_order_acquire) == window && ready_.load(std::memory_order_acquire)) {
+        PostMessageW(window, attach_message_, close_message, static_cast<LPARAM>(session));
+    }
 }
 
 LRESULT CALLBACK WindowInput::attach_hook(int code, WPARAM wparam, LPARAM lparam) {
     auto* input = pending_.load(std::memory_order_acquire);
     if (code == HC_ACTION && input) {
         const auto& event = *reinterpret_cast<const CWPSTRUCT*>(lparam);
-        if (event.hwnd == input->window_.load(std::memory_order_acquire) &&
-            ((event.message == input->attach_message_ && event.wParam == install_message) ||
-             event.message == WM_NCDESTROY)) {
-            if (const auto hook = input->hook_.exchange(nullptr)) UnhookWindowsHookEx(hook);
-            pending_.store(nullptr, std::memory_order_release);
-            if (event.message == input->attach_message_ &&
-                SetWindowSubclass(event.hwnd, window_proc, subclass_id, reinterpret_cast<DWORD_PTR>(input))) {
-                input->focused_ = GetFocus() == event.hwnd;
-                input->refresh_raw_devices(event.hwnd);
-                input->ready_.store(true, std::memory_order_release);
-            } else {
-                input->window_.store(nullptr, std::memory_order_release);
-            }
+        if (event.hwnd == input->window_.load(std::memory_order_acquire)) {
+            if (event.message == WM_NCDESTROY) input->detach(event.hwnd);
+            else if (event.message == input->attach_message_) input->handle_operation(event.hwnd, event.wParam, event.lParam);
         }
     }
     return CallNextHookEx(nullptr, code, wparam, lparam);
@@ -130,35 +172,122 @@ LRESULT CALLBACK WindowInput::attach_hook(int code, WPARAM wparam, LPARAM lparam
 LRESULT CALLBACK WindowInput::window_proc(HWND window, UINT message, WPARAM wparam,
                                            LPARAM lparam, UINT_PTR, DWORD_PTR ref) {
     auto& input = *reinterpret_cast<WindowInput*>(ref);
+    if (input.window_.load(std::memory_order_acquire) != window) return DefSubclassProc(window, message, wparam, lparam);
     if (message == WM_NCDESTROY) {
         input.detach(window);
         return DefSubclassProc(window, message, wparam, lparam);
     }
-    if (message == input.attach_message_ && wparam == detach_message) {
-        input.detach(window);
-        return 0;
-    }
     return input.process(window, message, wparam, lparam);
 }
 
-void WindowInput::detach(HWND window) {
-    ready_.store(false, std::memory_order_release);
+void WindowInput::handle_operation(HWND window, WPARAM action, LPARAM id) {
+    WindowOperation operation{};
+    {
+        const std::scoped_lock lock(operation_mutex_);
+        if (window_.load(std::memory_order_relaxed) != window || !request_ ||
+            request_->delivery != Delivery::pending || request_->operation.binding != window_binding_ ||
+            request_->operation.id != static_cast<std::uint64_t>(id) ||
+            static_cast<WPARAM>(request_->operation.action) != action) return;
+        request_->delivery = Delivery::handling;
+        operation = request_->operation;
+    }
+
+    switch (operation.action) {
+    case WindowAction::attach:
+        if (!SetWindowSubclass(window, window_proc, subclass_id, reinterpret_cast<DWORD_PTR>(this))) {
+            const std::scoped_lock lock(operation_mutex_);
+            if (request_ && request_->operation == operation) request_->delivery = Delivery::pending;
+            return;
+        }
+        focused_ = GetFocus() == window;
+        refresh_raw_devices(window);
+        break;
+    case WindowAction::cancel:
+        pass_through(window);
+        break;
+    case WindowAction::detach:
+        detach(window, operation);
+        return;
+    }
+
+    {
+        const std::scoped_lock lock(operation_mutex_);
+        if (window_.load(std::memory_order_relaxed) != window || window_binding_ != operation.binding) return;
+        if (operation.action == WindowAction::attach) {
+            ready_.store(true, std::memory_order_release);
+            if (const auto hook = std::exchange(attach_hook_handle_, nullptr)) UnhookWindowsHookEx(hook);
+            pending_.store(nullptr, std::memory_order_release);
+        }
+        if (request_ && request_->operation == operation) request_->delivery = Delivery::complete;
+    }
+    if (notify_) notify_(context_);
+}
+
+void WindowInput::detach(HWND window, std::optional<WindowOperation> operation) {
+    bool installed{};
+    {
+        const std::scoped_lock lock(operation_mutex_);
+        if (window_.load(std::memory_order_relaxed) != window) return;
+        installed = ready_.exchange(false);
+        revoke();
+    }
     close_menu(window);
     key_owners_.fill(KeyOwner::none);
     raw_keys_.clear();
     raw_keyboard_ = false;
-    RemoveWindowSubclass(window, window_proc, subclass_id);
-    window_.store(nullptr, std::memory_order_release);
+    routing_ = false;
+    if (installed) RemoveWindowSubclass(window, window_proc, subclass_id);
+    {
+        const std::scoped_lock lock(operation_mutex_);
+        if (window_.load(std::memory_order_relaxed) != window) return;
+        if (const auto hook = std::exchange(attach_hook_handle_, nullptr)) {
+            UnhookWindowsHookEx(hook);
+            pending_.store(nullptr, std::memory_order_release);
+        }
+        if (!operation) destroyed_binding_.store(window_binding_, std::memory_order_release);
+        if (request_ && request_->operation == operation) request_->delivery = Delivery::complete;
+        window_.store(nullptr, std::memory_order_release);
+        window_binding_ = 0;
+    }
+    if (notify_) notify_(context_);
+}
+
+void WindowInput::pass_through(HWND window) {
+    if (!routing_) return;
+    routing_ = false;
+    close_menu(window);
+    for (auto& owner : key_owners_) {
+        if (owner != KeyOwner::game) owner = KeyOwner::none;
+    }
+    raw_keys_.forget_captured();
 }
 
 LRESULT WindowInput::process(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
     if (message == attach_message_) {
-        if (wparam == cancel_message && !enabled_.load(std::memory_order_acquire)) {
-            close_menu(window);
-        } else if (wparam == close_message && lparam && static_cast<UINT_PTR>(lparam) == menu_session()) {
-            close_menu(window);
-        }
+        if (wparam != close_message) handle_operation(window, wparam, lparam);
+        else if (lparam && static_cast<UINT_PTR>(lparam) == menu_session()) close_menu(window);
         return 0;
+    }
+
+    if (!enabled_.load(std::memory_order_acquire)) {
+        pass_through(window);
+        if (message == WM_INPUT) process_raw_input(window, wparam, lparam, false);
+        if ((message == WM_KEYDOWN || message == WM_KEYUP || message == WM_SYSKEYDOWN || message == WM_SYSKEYUP) &&
+            wparam < 256) {
+            const bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+            key_owners_[key_slot(wparam, lparam)] = down ? KeyOwner::game : KeyOwner::none;
+        }
+        if (message == WM_KILLFOCUS) {
+            key_owners_.fill(KeyOwner::none);
+            raw_keys_.clear();
+            raw_keyboard_ = false;
+        }
+        return DefSubclassProc(window, message, wparam, lparam);
+    }
+    if (!routing_) {
+        routing_ = true;
+        focused_ = GetFocus() == window;
+        refresh_raw_devices(window);
     }
 
     switch (message) {
@@ -187,7 +316,7 @@ LRESULT WindowInput::process(HWND window, UINT message, WPARAM wparam, LPARAM lp
         }
         break;
     case WM_KEYDOWN: case WM_KEYUP: case WM_SYSKEYDOWN: case WM_SYSKEYUP:
-        if (process_key(window, message, wparam, lparam)) return 0;
+        if (process_key(window, message, wparam, lparam) && enabled_.load(std::memory_order_acquire)) return 0;
         break;
     case WM_CHAR: case WM_IME_CHAR:
         if (open() && wparam > 0 && wparam <= 0xffff) {
@@ -198,10 +327,12 @@ LRESULT WindowInput::process(HWND window, UINT message, WPARAM wparam, LPARAM lp
     case WM_INPUT:
         // RIM_INPUT cleanup belongs to dispatch of this message. Doing it in
         // WH_GETMESSAGE can interfere with neighboring raw keyboard messages.
-        if (process_raw_input(window, wparam, lparam)) return DefWindowProcW(window, message, wparam, lparam);
+        if (process_raw_input(window, wparam, lparam, true) && enabled_.load(std::memory_order_acquire)) {
+            return DefWindowProcW(window, message, wparam, lparam);
+        }
         break;
     default:
-        if (process_mouse(window, message, wparam, lparam)) {
+        if (process_mouse(window, message, wparam, lparam) && enabled_.load(std::memory_order_acquire)) {
             return message >= WM_XBUTTONDOWN && message <= WM_XBUTTONDBLCLK ? TRUE : 0;
         }
         break;
@@ -325,21 +456,25 @@ void WindowInput::start_mouse(HWND window) {
 
 LRESULT CALLBACK WindowInput::mouse_hook(int code, WPARAM wparam, LPARAM lparam) {
     auto* input = mouse_owner_.load(std::memory_order_acquire);
-    if (code == HC_ACTION && wparam == PM_REMOVE && input && input->open()) {
+    if (code == HC_ACTION && wparam == PM_REMOVE && input) {
         auto& message = *reinterpret_cast<MSG*>(lparam);
         const HWND window = input->window_.load(std::memory_order_acquire);
-        if (window && message.hwnd == window &&
-            input->process_mouse(window, message.message, message.wParam, message.lParam)) {
-            message.message = WM_NULL;
-            message.wParam = 0;
-            message.lParam = 0;
+        if (window && message.hwnd == window) {
+            if (!input->enabled_.load(std::memory_order_acquire)) {
+                input->pass_through(window);
+            } else if (input->process_mouse(window, message.message, message.wParam, message.lParam) &&
+                       input->enabled_.load(std::memory_order_acquire)) {
+                message.message = WM_NULL;
+                message.wParam = 0;
+                message.lParam = 0;
+            }
         }
     }
     return CallNextHookEx(nullptr, code, wparam, lparam);
 }
 
-bool WindowInput::process_raw_input(HWND window, WPARAM source, LPARAM handle) {
-    const bool overlay = open();
+bool WindowInput::process_raw_input(HWND window, WPARAM source, LPARAM handle, bool interactive) {
+    const bool overlay = interactive && open();
     if ((!raw_keyboard_ && (!overlay || raw_mouse_ != window)) ||
         GET_RAWINPUT_CODE_WPARAM(source) != RIM_INPUT) return false;
 
@@ -354,7 +489,7 @@ bool WindowInput::process_raw_input(HWND window, WPARAM source, LPARAM handle) {
         const auto& key = input.data.keyboard;
         const bool system = key.VKey == VK_MENU || key.Message == WM_SYSKEYDOWN || key.Message == WM_SYSKEYUP ||
             GetKeyState(VK_MENU) < 0;
-        const bool shortcut = key.VKey == menu_key_ && focused_ && !system &&
+        const bool shortcut = interactive && key.VKey == menu_key_ && focused_ && !system &&
             enabled_.load(std::memory_order_acquire) && modifiers() == 0;
         if (key.VKey >= held_at_open_.size()) return false;
         const bool held_at_open = overlay && (held_at_open_[key.VKey] & 0x80) != 0;

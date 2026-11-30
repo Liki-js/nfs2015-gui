@@ -44,6 +44,11 @@ public:
     }
 
     void clear() { pressed_.fill({}); }
+    void forget_captured() {
+        for (auto& press : pressed_) {
+            if (press.captured) press = {};
+        }
+    }
 
 private:
     struct Press {

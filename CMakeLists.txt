@@ -125,6 +125,7 @@ target_include_directories(nfs_min_hook SYSTEM PUBLIC ${minhook_dir}/include)
 add_library(nfs_game_asi MODULE
     src/game/entry.cpp
     src/game/frame_session.cpp
+    src/game/runtime.cpp
     src/game/window_input.cpp)
 nfs_windows_target(nfs_game_asi)
 target_compile_definitions(nfs_game_asi PRIVATE NFS_GUI_VERSION="${PROJECT_VERSION}")
@@ -186,6 +187,10 @@ if(BUILD_TESTING)
     target_include_directories(nfs_game_input_tests PRIVATE src/game)
     target_link_libraries(nfs_game_input_tests PRIVATE nfs_ui nfs_imgui_win32 comctl32)
     add_test(NAME game.keyboard COMMAND nfs_game_input_tests)
+    add_executable(nfs_game_lifecycle_tests tests/runtime_lifecycle_tests.cpp)
+    nfs_target(nfs_game_lifecycle_tests)
+    target_include_directories(nfs_game_lifecycle_tests PRIVATE src/game)
+    add_test(NAME game.lifecycle COMMAND nfs_game_lifecycle_tests)
     add_test(NAME gui.dx11 COMMAND nfs_gui_host --verify "${CMAKE_CURRENT_BINARY_DIR}/evidence/$<CONFIG>")
     add_test(NAME gui.dx11-fallback COMMAND nfs_gui_host --verify "${CMAKE_CURRENT_BINARY_DIR}/evidence/$<CONFIG>-fallback" --no-blur)
     set_tests_properties(gui.dx11 gui.dx11-fallback PROPERTIES TIMEOUT 120)
@@ -216,6 +221,7 @@ if(BUILD_TESTING)
     nfs_expect_links(nfs_frame_rate_tests PRIVATE nfs_frame_rate)
     nfs_expect_links(nfs_settings_storage_tests PRIVATE nfs_settings_win32)
     nfs_expect_links(nfs_game_input_tests PRIVATE nfs_ui nfs_imgui_win32 comctl32)
+    nfs_expect_links(nfs_game_lifecycle_tests)
 endif()
 nfs_check_targets("${CMAKE_CURRENT_SOURCE_DIR}/src")
 
