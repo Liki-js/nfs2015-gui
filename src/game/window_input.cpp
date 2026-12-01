@@ -114,7 +114,7 @@ bool WindowInput::dispatch(WindowOperation operation) {
         }
         installed = ready_.load(std::memory_order_relaxed);
     }
-    const auto action = static_cast<WPARAM>(operation.action);
+    const auto action = static_cast<WPARAM>(std::to_underlying(operation.action));
     const auto id = static_cast<LPARAM>(operation.id);
     if (installed) return PostMessageW(window, attach_message_, action, id) != FALSE;
     // The bootstrap hook relies on a sent notification, which can dispatch synchronously.
@@ -187,7 +187,7 @@ void WindowInput::handle_operation(HWND window, WPARAM action, LPARAM id) {
         if (window_.load(std::memory_order_relaxed) != window || !request_ ||
             request_->delivery != Delivery::pending || request_->operation.binding != window_binding_ ||
             request_->operation.id != static_cast<std::uint64_t>(id) ||
-            static_cast<WPARAM>(request_->operation.action) != action) return;
+            std::to_underlying(request_->operation.action) != action) return;
         request_->delivery = Delivery::handling;
         operation = request_->operation;
     }

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace nfs::gui {
 
@@ -45,7 +46,7 @@ void Animations::begin(float seconds, float speed, bool snap) {
 }
 
 float Animations::follow(unsigned id, Channel channel, float target, float duration, float initial) {
-    const auto key = (static_cast<std::uint64_t>(id) << 8) | static_cast<std::uint8_t>(channel);
+    const auto key = (static_cast<std::uint64_t>(id) << 8) | std::to_underlying(channel);
     auto& track = tracks_.try_emplace(key, Track{initial, frame_, elapsed_}).first->second;
     if (snap_ || duration <= 0) track.value = target;
     if (track.frame != frame_) {
