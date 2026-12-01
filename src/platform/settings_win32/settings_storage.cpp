@@ -19,9 +19,8 @@ struct TempFile {
 } // namespace
 
 std::filesystem::path default_settings_directory() {
-    PWSTR raw = nullptr;
-    const HRESULT result = SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &raw);
-    const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> folder(raw, CoTaskMemFree);
+    std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> folder(nullptr, CoTaskMemFree);
+    const HRESULT result = SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, std::out_ptr(folder));
     if (FAILED(result) || !folder) throw std::runtime_error("Local AppData is unavailable");
     return std::filesystem::path(folder.get()) / L"NFS2015Gui";
 }
