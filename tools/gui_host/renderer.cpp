@@ -53,7 +53,7 @@ std::optional<unsigned> live_graphics_objects(ID3D11Device& device) {
         auto* message = reinterpret_cast<D3D11_MESSAGE*>(bytes.data());
         check_hr(queue->GetMessage(index, message, &size), "Read live-object message");
         if (message->ID != D3D11_MESSAGE_ID_LIVE_DEVICE && message->ID != D3D11_MESSAGE_ID_LIVE_OBJECT_SUMMARY &&
-            std::string_view(message->pDescription).find("Live ") != std::string_view::npos) {
+            std::string_view(message->pDescription).contains("Live ")) {
             ++live;
         }
     }

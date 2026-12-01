@@ -926,7 +926,7 @@ void exercise_frame_rate(Host& host, Driver& driver, FrameRateFixture& source,
         ImGui::RemoveContextHook(GImGui, hook);
         const std::string_view text(GImGui->LogBuffer.c_str());
         const bool matched = text.ends_with(expected) && (text.size() == expected.size() ||
-            std::string_view(" \r\n").find(text[text.size() - expected.size() - 1]) != std::string_view::npos);
+            std::string_view(" \r\n").contains(text[text.size() - expected.size() - 1]));
         ImGui::LogFinish();
         return matched;
     };

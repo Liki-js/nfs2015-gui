@@ -485,10 +485,8 @@ int WINAPI wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ PWSTR comm
     using namespace nfs;
     using namespace nfs::host;
     const std::wstring_view command(command_line);
-    const bool expects_report = command.find(L"--verify") != std::wstring_view::npos ||
-                                command.find(L"--capframex") != std::wstring_view::npos ||
-                                command.find(L"--benchmark") != std::wstring_view::npos ||
-                                command.find(L"--recovery-soak") != std::wstring_view::npos;
+    const bool expects_report = command.contains(L"--verify") || command.contains(L"--capframex") ||
+                                command.contains(L"--benchmark") || command.contains(L"--recovery-soak");
 #ifdef _DEBUG
     if (expects_report) {
         _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
