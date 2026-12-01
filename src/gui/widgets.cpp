@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdio>
 #include <numbers>
+#include <ranges>
 
 namespace nfs::gui {
 namespace {
@@ -86,9 +87,9 @@ void read_rgb(ColorEditor& editor, Rgba color) {
     editor.hsv[3] = color.a;
 }
 
-void write_hsv(ColorEditor& editor, ColorSetting& color, const std::array<float, 4>& edited) {
-    for (std::size_t channel = 0; channel < edited.size(); ++channel) {
-        editor.hsv[channel] = bounded_channel(edited[channel], editor.hsv[channel]);
+void write_hsv(ColorEditor& editor, ColorSetting& color, const decltype(ColorEditor::hsv)& edited) {
+    for (auto [current, next] : std::views::zip(editor.hsv, edited)) {
+        current = bounded_channel(next, current);
     }
     color.base = hsv(editor.hsv[0], editor.hsv[1], editor.hsv[2], editor.hsv[3]);
 }

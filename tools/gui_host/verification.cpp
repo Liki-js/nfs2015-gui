@@ -14,6 +14,7 @@
 #include <fstream>
 #include <map>
 #include <limits>
+#include <ranges>
 #include <stdexcept>
 #include <string_view>
 #include <type_traits>
@@ -1051,12 +1052,13 @@ void exercise_context_recovery(Host& host, Driver& driver, const std::filesystem
         settle();
         return std::array{std::move(menu), host.renderer().capture()};
     };
-    const auto same_frames = [&](const std::array<Pixels, 2>& before, const std::array<Pixels, 2>& after, unsigned dpi) {
-        for (std::size_t index = 0; index < before.size(); ++index) {
-            if (before[index].rgba == after[index].rgba) continue;
-            const auto label = index == 0 ? "menu" : "popup";
-            before[index].save(evidence / std::format("recovery-{}-expected.png", label));
-            after[index].save(evidence / std::format("recovery-{}-actual.png", label));
+    constexpr std::array labels{"menu", "popup"};
+    const auto same_frames = [&](const std::array<Pixels, labels.size()>& before,
+                                 const std::array<Pixels, labels.size()>& after, unsigned dpi) {
+        for (auto [label, expected, actual] : std::views::zip(labels, before, after)) {
+            if (expected.rgba == actual.rgba) continue;
+            expected.save(evidence / std::format("recovery-{}-expected.png", label));
+            actual.save(evidence / std::format("recovery-{}-actual.png", label));
             throw std::runtime_error(std::format("Recovery {} pixels differ at UI scale {:.2f}, DPI {}", label,
                                                  settings.scale, dpi));
         }
