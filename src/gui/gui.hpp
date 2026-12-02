@@ -71,6 +71,7 @@ private:
     ImVec4 panel_{};
     std::size_t category_{}, page_{};
     bool visible_{true};
+    bool adaptive_layout_{};
     bool cancel_pending_{};
     bool recenter_pending_{};
     bool close_requested_{};

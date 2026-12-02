@@ -50,10 +50,12 @@ void Gui::init(const std::filesystem::path& fonts, Log& log) {
 }
 
 void Gui::configure(ImVec2 display_size, float dpi_scale) {
+    adaptive_layout_ = false;
     configure_layout(display_size, effective_scale(dpi_scale, settings_.scale, display_size.x, display_size.y));
 }
 
 void Gui::configure_adaptive(Extent layout) {
+    adaptive_layout_ = true;
     configure_layout({layout.width, layout.height}, adaptive_scale(layout, settings_.scale));
 }
 
@@ -197,13 +199,36 @@ void Gui::draw_chrome(ImVec2 min, ImVec2 max, ImTextureID blurred_scene, bool ef
     }
 
     const float material = settings_.opacity * 0.01f;
-    draw.AddRectFilled(min, max, t.ink(with_alpha(t.p.panel, material)), radius);
-    draw.AddRectFilled(min, {max.x, min.y + header}, t.ink(with_alpha(t.p.header, material * 0.77f)), radius,
-                       ImDrawFlags_RoundCornersTop);
-    draw.AddRectFilled({min.x, min.y + header}, {min.x + sidebar, max.y},
-                       t.ink(with_alpha(t.p.sidebar, material * 0.64f)), radius, ImDrawFlags_RoundCornersBottomLeft);
-    draw.AddRectFilled({min.x + sidebar, min.y + header}, max,
-                       t.ink(with_alpha(t.p.content, material * 0.35f)), radius, ImDrawFlags_RoundCornersBottomRight);
+    const auto pixel_scale = ImGui::GetIO().DisplayFramebufferScale;
+    const float panel_pixels = (max.x - min.x) * (max.y - min.y) * pixel_scale.x * pixel_scale.y;
+    if (adaptive_layout_ && panel_pixels >= 2'000'000.0f) {
+        // Compose the two material tints once per pixel. Each scissor owns a
+        // disjoint region of the same rounded outer shape.
+        const float base_alpha = material * ImGui::GetStyle().Alpha;
+        const auto paint_material = [&](Rgba tint, float opacity, ImVec2 first, ImVec2 last) {
+            const float top_alpha = base_alpha * opacity;
+            const float alpha = top_alpha + base_alpha * (1.0f - top_alpha);
+            if (alpha <= 0.0f) return;
+            auto fill = mix(t.p.panel, tint, top_alpha / alpha);
+            fill.a = alpha;
+            draw.PushClipRect(first, last, true);
+            draw.AddRectFilled(min, max, ImGui::ColorConvertFloat4ToU32(vector(fill)), radius);
+            draw.PopClipRect();
+        };
+        const ImVec2 junction{std::floor(min.x + sidebar + 0.5f), std::floor(min.y + header + 0.5f)};
+        const ImVec2 outer_min{min.x - 1.0f, min.y - 1.0f}, outer_max{max.x + 1.0f, max.y + 1.0f};
+        paint_material(t.p.header, 0.77f, outer_min, {outer_max.x, junction.y});
+        paint_material(t.p.sidebar, 0.64f, {outer_min.x, junction.y}, {junction.x, outer_max.y});
+        paint_material(t.p.content, 0.35f, junction, outer_max);
+    } else {
+        draw.AddRectFilled(min, max, t.ink(with_alpha(t.p.panel, material)), radius);
+        draw.AddRectFilled(min, {max.x, min.y + header}, t.ink(with_alpha(t.p.header, material * 0.77f)), radius,
+                           ImDrawFlags_RoundCornersTop);
+        draw.AddRectFilled({min.x, min.y + header}, {min.x + sidebar, max.y},
+                           t.ink(with_alpha(t.p.sidebar, material * 0.64f)), radius, ImDrawFlags_RoundCornersBottomLeft);
+        draw.AddRectFilled({min.x + sidebar, min.y + header}, max,
+                           t.ink(with_alpha(t.p.content, material * 0.35f)), radius, ImDrawFlags_RoundCornersBottomRight);
+    }
     const float border = t.px(t.m.border);
     draw.AddLine({min.x + border, min.y + header}, {max.x - border, min.y + header}, t.ink(t.p.line), border);
     draw.AddLine({min.x + sidebar, min.y + header}, {min.x + sidebar, max.y - border}, t.ink(t.p.line), border);

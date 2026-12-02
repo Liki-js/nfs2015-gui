@@ -1336,6 +1336,12 @@ void verify_scaling(Host& host, const std::filesystem::path& evidence) {
             report << std::format("{} panel {:.2f},{:.2f} {:.2f},{:.2f}\n", name, panel.x, panel.y, panel.z, panel.w);
         }
     }
+    host.set_client_size(3840, 2160);
+    settings.scale = 1.5f;
+    settings.opacity = 55.0f;
+    require(ui.apply_settings(settings), "Could not apply the large translucent material fixture");
+    driver.frames(24);
+    host.renderer().capture().save(evidence / "4k-150-material.png");
     require(host.renderer().debug_issues() == 0, "DX11 reported warnings in the scaling sweep");
     report << "PASS Small text and pointer fixtures, 672 adaptive combinations, steady atlas capacity, and blur captures.\n";
 }
