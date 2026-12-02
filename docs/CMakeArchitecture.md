@@ -18,9 +18,10 @@ Internal ASI — целевая реализация. Test Host использу
 | `nfs_renderer_dx11` | Полноэкранные проходы, поверхности и GPU blur | — | `nfs_log_win32` |
 | `nfs_frame_gui_dx11` | Внутрикадровая отрисовка FrameGui | `nfs_renderer_dx11` | `nfs_ui`, `nfs_imgui_dx11`, `nfs_log_win32` |
 | `nfs_min_hook` | MinHook для игровой интеграции | — | — |
+| `nfs_input_routing` | Владение клавишами и кнопками, ограниченная очередь ввода | — | — |
 | `nfs_gui_host_code` | Окно, синтетическая сцена и проверки стенда | — | `nfs_ui`, `nfs_frame_rate`, `nfs_settings_win32`, `nfs_log_win32`, `nfs_platform_win32`, `nfs_frame_gui_dx11`, оба бэкенда ImGui |
 | `nfs_gui_host`, `gui_asi_module` | Test Host и его отдельная версия для стенда ASI Loader | — | `nfs_gui_host_code` |
-| `nfs_game_asi` | Запуск ASI, FrameSession, игровой ввод и жизненный цикл swap chain | — | `nfs_ui`, `nfs_frame_rate`, `nfs_settings_win32`, `nfs_log_win32`, `nfs_frame_gui_dx11`, оба бэкенда ImGui, `nfs_min_hook` |
+| `nfs_game_asi` | Запуск ASI, FrameSession, игровой ввод и жизненный цикл swap chain | — | `nfs_ui`, `nfs_frame_rate`, `nfs_settings_win32`, `nfs_log_win32`, `nfs_frame_gui_dx11`, оба бэкенда ImGui, `nfs_min_hook`, `nfs_input_routing` |
 
 FrameGui работает с D3D11.1. FrameSession принадлежит игровой интеграции. Заголовки проекта доступны через каталог соответствующей цели. Ядро и каждый бэкенд ImGui экспортируют свой набор заголовков.
 
@@ -49,11 +50,12 @@ Test Host в обычном запуске измеряет свою цепоч�
 - `gui.core` тестирует вычисления и INI-кодек в памяти с `nfs_core` и `nfs_settings`.
 - `feature.frame_rate` проверяет расчёт, устаревание, ошибки источника и отбрасывание запоздавших результатов завершённой сессии.
 - `settings.storage` проверяет Win32-хранилище, CRLF и сохранность старого файла при отказе атомарной замены.
+- `game.input_routing` проверяет владение парами и сброс очереди с `nfs_input_routing`, без окон Win32, ImGui и DX11.
 - `game.keyboard` проверяет игровой ввод с Win32-бэкендом. DX11-бэкенда и рендерера в его линковке нет.
 - `game.lifecycle` проверяет переходы Internal ASI, поколения, дедлайны и штатный `Present` без графических библиотек. [Граф и инварианты](InternalLifecycle.md)
 - `gui.dx11` и `gui.dx11-fallback` проверяют общий проход и интерфейс в Test Host. Запуск ASI в `NFS16.exe` проверяет игровую интеграцию.
 - [Architecture.cmake](../cmake/Architecture.cmake) проверяет прямые связи, link interface и отсутствие общего include-каталога `src` при конфигурации.
-- Windows CI фиксирует версии MSVC, SDK, CMake и Ninja. Он собирает Internal ASI и Test Host в Debug и Release, запускает пять тестов без графического устройства и собирает самостоятельный ASI fixture. Проверки сверяют язык каждой команды компиляции и транзитивную линковку тестов через CMake File API. [Windows CI](../.github/workflows/windows.yml) · [VerifyCompileMode.ps1](../cmake/VerifyCompileMode.ps1) · [VerifyTestLinks.ps1](../cmake/VerifyTestLinks.ps1)
+- Windows CI фиксирует версии MSVC, SDK, CMake и Ninja. Он собирает Internal ASI и Test Host в Debug и Release, запускает шесть тестов без графического устройства и собирает самостоятельный ASI fixture. Проверки сверяют язык каждой команды компиляции и транзитивную линковку тестов через CMake File API. [Windows CI](../.github/workflows/windows.yml) · [VerifyCompileMode.ps1](../cmake/VerifyCompileMode.ps1) · [VerifyTestLinks.ps1](../cmake/VerifyTestLinks.ps1)
 
 Полный граф текущей конфигурации можно получить с системными библиотеками и тестовыми целями.
 
