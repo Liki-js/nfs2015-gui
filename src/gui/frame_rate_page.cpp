@@ -2,7 +2,7 @@
 
 namespace nfs::gui {
 
-void Gui::draw_frame_rate(Widgets& widgets) {
+void Gui::draw_frame_rate(Widgets& widgets, InputValidity) {
     theme_.push_text(TextRole::title);
     ImGui::TextUnformatted("Frame rate");
     ImGui::PopFont();

@@ -1,23 +1,17 @@
 #include "window_input.hpp"
 
-#include "gui.hpp"
-
 #include <CommCtrl.h>
 #include <windowsx.h>
 
-#include <algorithm>
-#include <cfloat>
 #include <cstddef>
 #include <utility>
-
-// Use the same native key mapping as the Win32 backend, without calling its
-// WndProc handler from the game's separate window thread.
-ImGuiKey ImGui_ImplWin32_KeyEventToImGuiKey(WPARAM key, LPARAM state);
 
 namespace nfs::game {
 namespace {
 
-constexpr unsigned ctrl = 1, shift = 2, alt = 4, super = 8;
+using input::Event;
+using Kind = input::EventKind;
+
 constexpr LPARAM extended_key = LPARAM{1} << 24;
 constexpr LPARAM alt_context = LPARAM{1} << 29;
 constexpr LPARAM previously_down = LPARAM{1} << 30;
@@ -36,18 +30,21 @@ bool is_modifier(WPARAM key) {
 
 unsigned modifiers() {
     unsigned result = 0;
-    if (GetKeyState(VK_CONTROL) < 0) result |= ctrl;
-    if (GetKeyState(VK_SHIFT) < 0) result |= shift;
-    if (GetKeyState(VK_MENU) < 0) result |= alt;
-    if (GetKeyState(VK_LWIN) < 0 || GetKeyState(VK_RWIN) < 0) result |= super;
+    if (GetKeyState(VK_CONTROL) < 0) result |= input::ctrl;
+    if (GetKeyState(VK_SHIFT) < 0) result |= input::shift;
+    if (GetKeyState(VK_MENU) < 0) result |= input::alt;
+    if (GetKeyState(VK_LWIN) < 0 || GetKeyState(VK_RWIN) < 0) result |= input::super;
     return result;
 }
 
-void clear_input(ImGuiIO& io, gui::Gui& gui) {
-    io.ClearEventsQueue();
-    io.ClearInputKeys();
-    io.ClearInputMouse();
-    gui.cancel_input();
+Event pointer_position(LPARAM position) {
+    return {.kind=Kind::move, .x=static_cast<float>(GET_X_LPARAM(position)),
+            .y=static_cast<float>(GET_Y_LPARAM(position))};
+}
+
+std::optional<Event> client_position(HWND window, POINT position) {
+    if (!ScreenToClient(window, &position)) return std::nullopt;
+    return Event{.kind=Kind::move, .x=static_cast<float>(position.x), .y=static_cast<float>(position.y)};
 }
 
 int mouse_button(UINT message, WPARAM wparam) {
@@ -62,6 +59,12 @@ int mouse_button(UINT message, WPARAM wparam) {
 }
 
 } // namespace
+
+input::RawKey raw_key_event(HANDLE device, const RAWKEYBOARD& key) noexcept {
+    const unsigned code = (key.MakeCode ? key.MakeCode : (0x10000u | key.VKey)) |
+        ((key.Flags & (RI_KEY_E0 | RI_KEY_E1)) << 17);
+    return {reinterpret_cast<std::uintptr_t>(device), code, key.VKey, (key.Flags & RI_KEY_BREAK) == 0};
+}
 
 std::atomic<WindowInput*> WindowInput::pending_{};
 std::atomic<WindowInput*> WindowInput::mouse_owner_{};
@@ -147,14 +150,20 @@ bool WindowInput::authorize(HWND window, WindowOperation operation) {
     if (window_.load(std::memory_order_relaxed) != window || window_binding_ != operation.binding ||
         !ready_.load(std::memory_order_relaxed) || !request_ || request_->operation != operation ||
         request_->delivery != Delivery::complete || operation.action == WindowAction::detach) return false;
-    enabled_.store(true, std::memory_order_release);
+    events_.set_enabled(true);
     return true;
 }
 
-void WindowInput::request_close(HWND window, UINT_PTR session) {
-    if (session && window_.load(std::memory_order_acquire) == window && ready_.load(std::memory_order_acquire)) {
-        PostMessageW(window, attach_message_, close_message, static_cast<LPARAM>(session));
+void WindowInput::request_close(HWND window, input::Generation generation) {
+    if (generation && window_.load(std::memory_order_acquire) == window && ready_.load(std::memory_order_acquire)) {
+        PostMessageW(window, attach_message_, close_message, static_cast<LPARAM>(generation));
     }
+}
+
+void WindowInput::wants_text(input::Generation generation, bool value) {
+    static_cast<void>(commit(generation, [&]() noexcept {
+        text_generation_.store(value ? generation : 0, std::memory_order_relaxed);
+    }));
 }
 
 LRESULT CALLBACK WindowInput::attach_hook(int code, WPARAM wparam, LPARAM lparam) {
@@ -200,7 +209,9 @@ void WindowInput::handle_operation(HWND window, WPARAM action, LPARAM id) {
             return;
         }
         focused_ = GetFocus() == window;
+        minimized_ = IsIconic(window) != FALSE;
         refresh_raw_devices(window);
+        remember_unobserved_keys(window);
         break;
     case WindowAction::cancel:
         pass_through(window);
@@ -232,9 +243,9 @@ void WindowInput::detach(HWND window, std::optional<WindowOperation> operation) 
         revoke();
     }
     close_menu(window);
-    key_owners_.fill(KeyOwner::none);
-    raw_keys_.clear();
-    raw_keyboard_ = false;
+    router_.lose_focus();
+    unobserved_keys_.fill(0);
+    raw_mouse_ = raw_keyboard_ = false;
     routing_ = false;
     if (installed) RemoveWindowSubclass(window, window_proc, subclass_id);
     {
@@ -256,83 +267,98 @@ void WindowInput::pass_through(HWND window) {
     if (!routing_) return;
     routing_ = false;
     close_menu(window);
-    for (auto& owner : key_owners_) {
-        if (owner != KeyOwner::game) owner = KeyOwner::none;
-    }
-    raw_keys_.forget_captured();
+    router_.pass_through();
 }
 
 LRESULT WindowInput::process(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
     if (message == attach_message_) {
         if (wparam != close_message) handle_operation(window, wparam, lparam);
-        else if (lparam && static_cast<UINT_PTR>(lparam) == menu_session()) close_menu(window);
+        else if (events_.close_if_current(static_cast<input::Generation>(lparam))) finish_close(window);
         return 0;
     }
 
-    if (!enabled_.load(std::memory_order_acquire)) {
+    if (!enabled()) {
         pass_through(window);
         if (message == WM_INPUT) process_raw_input(window, wparam, lparam, false);
         if ((message == WM_KEYDOWN || message == WM_KEYUP || message == WM_SYSKEYDOWN || message == WM_SYSKEYUP) &&
             wparam < 256) {
-            const bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
-            key_owners_[key_slot(wparam, lparam)] = down ? KeyOwner::game : KeyOwner::none;
+            router_.legacy_key({.slot=key_slot(wparam, lparam), .down=message == WM_KEYDOWN || message == WM_SYSKEYDOWN},
+                               false, false);
         }
         if (message == WM_KILLFOCUS) {
-            key_owners_.fill(KeyOwner::none);
-            raw_keys_.clear();
-            raw_keyboard_ = false;
+            router_.lose_focus();
+            unobserved_keys_.fill(0);
+            raw_mouse_ = raw_keyboard_ = false;
+        } else if (message == WM_SETFOCUS) {
+            refresh_raw_devices(window);
+            remember_unobserved_keys(window);
+        } else {
+            process_mouse(window, message, wparam, lparam);
         }
         return DefSubclassProc(window, message, wparam, lparam);
     }
     if (!routing_) {
         routing_ = true;
         focused_ = GetFocus() == window;
+        minimized_ = IsIconic(window) != FALSE;
         refresh_raw_devices(window);
     }
 
     switch (message) {
     case WM_SETFOCUS: {
         focused_ = true;
-        push({Kind::focus, 0, 0, true});
+        push(window, {.kind=Kind::focus, .pressed=true});
         const LRESULT result = DefSubclassProc(window, message, wparam, lparam);
         refresh_raw_devices(window);
+        remember_unobserved_keys(window);
         return result;
     }
     case WM_KILLFOCUS:
         focused_ = false;
         close_menu(window);
-        key_owners_.fill(KeyOwner::none);
-        raw_keys_.clear();
-        raw_keyboard_ = false;
-        push({Kind::focus});
+        router_.lose_focus();
+        unobserved_keys_.fill(0);
+        raw_mouse_ = raw_keyboard_ = false;
+        push(window, {Kind::focus});
+        break;
+    case WM_SIZE:
+        if (wparam == SIZE_MINIMIZED) {
+            minimized_ = true;
+            close_menu(window);
+        } else if (wparam == SIZE_RESTORED || wparam == SIZE_MAXIMIZED) minimized_ = false;
         break;
     case WM_CANCELMODE:
         close_menu(window);
         break;
     case WM_CAPTURECHANGED:
-        if ((owns_capture_ || held_buttons_) && reinterpret_cast<HWND>(lparam) != window) {
+        if ((owns_capture_ || router_.menu_button_held()) && reinterpret_cast<HWND>(lparam) != window) {
             owns_capture_ = false;
             close_menu(window);
         }
         break;
     case WM_KEYDOWN: case WM_KEYUP: case WM_SYSKEYDOWN: case WM_SYSKEYUP:
-        if (process_key(window, message, wparam, lparam) && enabled_.load(std::memory_order_acquire)) return 0;
+        if (process_key(window, message, wparam, lparam)) return 0;
         break;
     case WM_CHAR: case WM_IME_CHAR:
         if (open() && wparam > 0 && wparam <= 0xffff) {
-            push({Kind::text, static_cast<unsigned>(wparam)});
-            return 0;
+            // TranslateMessage can post text after the corresponding key
+            // was cancelled. IME text need not have an originating scan code.
+            const auto key = message == WM_CHAR ? MapVirtualKeyW((lparam >> 16) & 0xff, MAPVK_VSC_TO_VK) : 0;
+            if (!key || !router_.cancelled_key(key_slot(key, lparam))) {
+                push(window, {Kind::text, static_cast<unsigned>(wparam)});
+            }
+            if (enabled()) return 0;
         }
         break;
     case WM_INPUT:
         // RIM_INPUT cleanup belongs to dispatch of this message. Doing it in
         // WH_GETMESSAGE can interfere with neighboring raw keyboard messages.
-        if (process_raw_input(window, wparam, lparam, true) && enabled_.load(std::memory_order_acquire)) {
+        if (process_raw_input(window, wparam, lparam, true)) {
             return DefWindowProcW(window, message, wparam, lparam);
         }
         break;
     default:
-        if (process_mouse(window, message, wparam, lparam) && enabled_.load(std::memory_order_acquire)) {
+        if (process_mouse(window, message, wparam, lparam)) {
             return message >= WM_XBUTTONDOWN && message <= WM_XBUTTONDBLCLK ? TRUE : 0;
         }
         break;
@@ -342,93 +368,104 @@ LRESULT WindowInput::process(HWND window, UINT message, WPARAM wparam, LPARAM lp
 
 bool WindowInput::process_key(HWND window, UINT message, WPARAM key, LPARAM state) {
     if (key >= 256) return false;
-    auto& pressed_by = key_owners_[key_slot(key, state)];
-    const bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
-    const bool overlay = open();
+    const auto generation = menu_session();
     const bool system = key == VK_MENU || (state & alt_context) != 0;
-    if (down && pressed_by == KeyOwner::none) {
-        // A repeat may be the first message seen after attaching or regaining focus.
-        if (state & previously_down) {
-            pressed_by = KeyOwner::game;
-        } else if (key == menu_key_ && focused_ && !system &&
-                   enabled_.load(std::memory_order_acquire) && modifiers() == 0) {
-            pressed_by = KeyOwner::shortcut;
-            toggle(window);
-        } else if (overlay && !system) {
-            if (key == VK_HOME && !wants_text_.load(std::memory_order_relaxed)) {
-                pressed_by = KeyOwner::shortcut;
-                push({Kind::center});
-            } else {
-                pressed_by = KeyOwner::menu;
-            }
-        } else {
-            pressed_by = KeyOwner::game;
-        }
+    const bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+    const bool repeat = (state & previously_down) != 0;
+    const input::LegacyKey event{
+        .slot=key_slot(key, state), .down=down, .repeat=repeat, .system=system,
+        .toggle=down && !repeat && key == menu_key_ && focused_ && !minimized_ && !system && modifiers() == 0,
+        .center=key == VK_HOME && text_generation_.load(std::memory_order_relaxed) != generation,
+    };
+    const auto route = router_.legacy_key(event, generation != 0, enabled());
+    switch (route.action) {
+    case input::KeyAction::toggle: toggle(window); break;
+    case input::KeyAction::center: push(window, {Kind::center}); break;
+    case input::KeyAction::menu:
+        push(window, {.kind=Kind::key, .value=static_cast<unsigned>(key), .modifiers=gui_modifiers(),
+                      .pressed=down, .key_flags=static_cast<std::uint32_t>(state)});
+        break;
+    case input::KeyAction::none:
+        if (generation && is_modifier(key)) push(window, {.kind=Kind::key, .modifiers=gui_modifiers()});
+        break;
     }
-
-    const KeyOwner owner = down ? pressed_by : std::exchange(pressed_by, KeyOwner::none);
-    if (owner == KeyOwner::menu && overlay) {
-        const ImGuiKey mapped = ImGui_ImplWin32_KeyEventToImGuiKey(key, state);
-        push({Kind::key, static_cast<unsigned>(mapped), modifiers(), down});
-    } else if (overlay && is_modifier(key)) {
-        push({Kind::key, ImGuiKey_None, modifiers()});
-    }
-
-    // Keep the release with the consumer of the first press. In particular, a
-    // duplicate down while the menu is open cannot take a release from the game.
-    if (owner == KeyOwner::game) return down && overlay && !system;
-    return owner != KeyOwner::none;
+    if (enabled()) return route.consume;
+    pass_through(window);
+    router_.legacy_key(event, false, false);
+    return false;
 }
 
-bool WindowInput::process_mouse(HWND window, UINT message, WPARAM wparam, LPARAM client_position) {
-    if (!open()) return false;
+unsigned WindowInput::gui_modifiers() const {
+    unsigned result = modifiers();
+    if (router_.cancelled_key(VK_CONTROL) || router_.cancelled_key(VK_CONTROL + 256)) result &= ~input::ctrl;
+    if (router_.cancelled_key(VK_SHIFT) || router_.cancelled_key(VK_RSHIFT)) result &= ~input::shift;
+    if (router_.cancelled_key(VK_MENU) || router_.cancelled_key(VK_MENU + 256)) result &= ~input::alt;
+    if (router_.cancelled_key(VK_LWIN + 256) || router_.cancelled_key(VK_RWIN + 256) ||
+        router_.cancelled_key(VK_LWIN) || router_.cancelled_key(VK_RWIN)) result &= ~input::super;
+    return result;
+}
+
+bool WindowInput::process_mouse(HWND window, UINT message, WPARAM wparam, LPARAM position) {
+    const bool overlay = open();
     if (message == WM_MOUSEMOVE) {
-        position(client_position);
-        return true;
+        if (overlay) push(window, pointer_position(position));
+        return overlay && enabled();
     }
     if (message == WM_MOUSEWHEEL || message == WM_MOUSEHWHEEL) {
-        POINT point{GET_X_LPARAM(client_position), GET_Y_LPARAM(client_position)};
-        if (ScreenToClient(window, &point)) {
-            push({.kind=Kind::move, .x=static_cast<float>(point.x), .y=static_cast<float>(point.y)});
-        }
+        if (!overlay) return false;
         const float delta = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA;
-        push({.kind=Kind::wheel, .x=message == WM_MOUSEHWHEEL ? -delta : 0.0f,
-              .y=message == WM_MOUSEWHEEL ? delta : 0.0f});
-        return true;
+        pointer_events(window, {}, client_position(window, {GET_X_LPARAM(position), GET_Y_LPARAM(position)}),
+            Event{.kind=Kind::wheel, .x=message == WM_MOUSEHWHEEL ? -delta : 0.0f,
+                  .y=message == WM_MOUSEWHEEL ? delta : 0.0f});
+        return enabled();
     }
     const int index = mouse_button(message, wparam);
     if (index < 0) return false;
     const bool down = message != WM_LBUTTONUP && message != WM_RBUTTONUP &&
                       message != WM_MBUTTONUP && message != WM_XBUTTONUP;
-    if (!down && (held_buttons_ & (1u << index)) == 0) return false;
-    position(client_position);
-    button(window, static_cast<unsigned>(index), down);
-    return true;
+    const unsigned bit = 1u << index;
+    const input::PointerPacket packet{.down=down ? bit : 0u, .up=down ? 0u : bit};
+    const auto route = router_.pointer(packet, overlay);
+    if (overlay && route.consume) pointer_events(window, route, pointer_position(position));
+    if (enabled()) return route.consume;
+    if (routing_) {
+        pass_through(window);
+        router_.pointer(packet, false);
+    }
+    return false;
 }
 
-void WindowInput::button(HWND window, unsigned index, bool down) {
-    const unsigned bit = 1u << index;
-    if (down == ((held_buttons_ & bit) != 0)) return;
-    native_buttons_.store(true, std::memory_order_relaxed);
-    if (down) {
-        if (!held_buttons_ && !GetCapture()) {
+void WindowInput::pointer_events(HWND window, input::PointerRoute route, std::optional<Event> position,
+                                 std::optional<Event> wheel) {
+    std::array<Event, 2 + 2 * input::mouse_button_count> packet;
+    std::size_t count = 0;
+    if (position) packet[count++] = *position;
+    for (unsigned index = 0; index < input::mouse_button_count; ++index) {
+        const unsigned bit = 1u << index;
+        if (route.menu_down & bit) packet[count++] = {.kind=Kind::button, .value=index, .pressed=true};
+        if (route.menu_up & bit) packet[count++] = {.kind=Kind::button, .value=index};
+    }
+    if (wheel) packet[count++] = *wheel;
+    if (route.menu_down || route.menu_up) native_buttons_.store(true, std::memory_order_relaxed);
+    push(window, std::span{packet.data(), count});
+
+    // The packet may have overflowed and cancelled the just-routed press.
+    if (route.menu_down || route.menu_up) {
+        if (!router_.menu_button_held()) release_capture(window);
+        else if (!owns_capture_ && !GetCapture() && open()) {
             SetCapture(window);
             owns_capture_ = GetCapture() == window;
-        }
-        held_buttons_ |= bit;
-    } else {
-        held_buttons_ &= ~bit;
-        if (!held_buttons_ && owns_capture_) {
-            owns_capture_ = false;
-            if (GetCapture() == window) ReleaseCapture();
+            if (!open() || !router_.menu_button_held()) release_capture(window);
         }
     }
-    push({Kind::button, index, 0, down});
+}
+
+void WindowInput::release_capture(HWND window) {
+    if (std::exchange(owns_capture_, false) && GetCapture() == window) ReleaseCapture();
 }
 
 void WindowInput::refresh_raw_devices(HWND window) {
-    raw_mouse_ = nullptr;
-    raw_keyboard_ = false;
+    raw_mouse_ = raw_keyboard_ = false;
     std::array<RAWINPUTDEVICE, 32> devices{};
     UINT count = static_cast<UINT>(devices.size());
     const UINT registered = GetRegisteredRawInputDevices(devices.data(), &count, sizeof(RAWINPUTDEVICE));
@@ -437,8 +474,20 @@ void WindowInput::refresh_raw_devices(HWND window) {
         const auto& device = devices[i];
         if (device.usUsagePage != 1 || (device.hwndTarget && device.hwndTarget != window)) continue;
         const bool no_legacy = (device.dwFlags & RIDEV_NOLEGACY) == RIDEV_NOLEGACY;
-        if (device.usUsage == 2 && no_legacy) raw_mouse_ = window;
+        if (device.usUsage == 2 && no_legacy) raw_mouse_ = true;
         if (device.usUsage == 6 && !no_legacy) raw_keyboard_ = true;
+    }
+}
+
+void WindowInput::remember_unobserved_keys(HWND window) {
+    if (!raw_keyboard_) return;
+    std::array<BYTE, 256> held{};
+    GetKeyboardState(held.data());
+    const bool foreground = GetForegroundWindow() == window;
+    for (unsigned key = 1; key < held.size(); ++key) {
+        if ((held[key] & 0x80) || (foreground && GetAsyncKeyState(static_cast<int>(key)) < 0)) {
+            unobserved_keys_[key] = 0x80;
+        }
     }
 }
 
@@ -446,7 +495,7 @@ void WindowInput::start_mouse(HWND window) {
     native_buttons_.store(false, std::memory_order_relaxed);
     refresh_raw_devices(window);
     held_at_open_.fill(0);
-    if (raw_keyboard_ && GetKeyboardState(held_at_open_.data())) raw_keys_.exclude_tracked_keys(held_at_open_);
+    if (raw_keyboard_ && GetKeyboardState(held_at_open_.data())) router_.exclude_tracked_keys(held_at_open_);
     mouse_owner_.store(this, std::memory_order_release);
     // Some game loops consume mouse messages before DispatchMessage. This hook
     // observes only our game window's message thread while the menu is open.
@@ -460,10 +509,9 @@ LRESULT CALLBACK WindowInput::mouse_hook(int code, WPARAM wparam, LPARAM lparam)
         auto& message = *reinterpret_cast<MSG*>(lparam);
         const HWND window = input->window_.load(std::memory_order_acquire);
         if (window && message.hwnd == window) {
-            if (!input->enabled_.load(std::memory_order_acquire)) {
+            if (!input->enabled()) {
                 input->pass_through(window);
-            } else if (input->process_mouse(window, message.message, message.wParam, message.lParam) &&
-                       input->enabled_.load(std::memory_order_acquire)) {
+            } else if (input->process_mouse(window, message.message, message.wParam, message.lParam)) {
                 message.message = WM_NULL;
                 message.wParam = 0;
                 message.lParam = 0;
@@ -475,206 +523,107 @@ LRESULT CALLBACK WindowInput::mouse_hook(int code, WPARAM wparam, LPARAM lparam)
 
 bool WindowInput::process_raw_input(HWND window, WPARAM source, LPARAM handle, bool interactive) {
     const bool overlay = interactive && open();
-    if ((!raw_keyboard_ && (!overlay || raw_mouse_ != window)) ||
+    if ((!raw_keyboard_ && !raw_mouse_) ||
         GET_RAWINPUT_CODE_WPARAM(source) != RIM_INPUT) return false;
 
-    RAWINPUT input{};
-    UINT size = sizeof(input);
+    RAWINPUT raw{};
+    UINT size = sizeof(raw);
     const DWORD error = GetLastError();
-    const UINT bytes = GetRawInputData(reinterpret_cast<HRAWINPUT>(handle), RID_INPUT, &input, &size, sizeof(RAWINPUTHEADER));
+    const UINT bytes = GetRawInputData(reinterpret_cast<HRAWINPUT>(handle), RID_INPUT, &raw, &size, sizeof(RAWINPUTHEADER));
     SetLastError(error);
     if (bytes == static_cast<UINT>(-1)) return false;
-    if (input.header.dwType == RIM_TYPEKEYBOARD && raw_keyboard_ &&
+    if (raw.header.dwType == RIM_TYPEKEYBOARD && raw_keyboard_ &&
         bytes >= offsetof(RAWINPUT, data) + sizeof(RAWKEYBOARD)) {
-        const auto& key = input.data.keyboard;
+        const auto& key = raw.data.keyboard;
         const bool system = key.VKey == VK_MENU || key.Message == WM_SYSKEYDOWN || key.Message == WM_SYSKEYUP ||
             GetKeyState(VK_MENU) < 0;
         const bool shortcut = interactive && key.VKey == menu_key_ && focused_ && !system &&
-            enabled_.load(std::memory_order_acquire) && modifiers() == 0;
+            enabled() && modifiers() == 0;
         if (key.VKey >= held_at_open_.size()) return false;
-        const bool held_at_open = overlay && (held_at_open_[key.VKey] & 0x80) != 0;
-        return raw_keys_.consume(input.header.hDevice, key, overlay, shortcut, system, held_at_open);
+        // The VK snapshot cannot identify the device that owns an unobserved
+        // press. A tracked make on a different device cannot disprove it.
+        const bool held_at_open = (unobserved_keys_[key.VKey] & 0x80) != 0 ||
+            (overlay && (held_at_open_[key.VKey] & 0x80) != 0);
+        const auto event = raw_key_event(raw.header.hDevice, key);
+        const bool consumed = router_.raw_key(event, overlay, shortcut, system, held_at_open);
+        if (interactive && !enabled()) {
+            pass_through(window);
+            router_.raw_key(event, false, false, system, false);
+            return false;
+        }
+        return consumed;
     }
-    return input.header.dwType == RIM_TYPEMOUSE && overlay && raw_mouse_ == window &&
-        bytes >= offsetof(RAWINPUT, data) + sizeof(RAWMOUSE) && process_raw_mouse(window, input.data.mouse);
+    return raw.header.dwType == RIM_TYPEMOUSE && raw_mouse_ &&
+        bytes >= offsetof(RAWINPUT, data) + sizeof(RAWMOUSE) &&
+        process_raw_mouse(window, raw.header.hDevice, raw.data.mouse, overlay);
 }
 
-bool WindowInput::process_raw_mouse(HWND window, const RAWMOUSE& mouse) {
-    // Preserve the release if the game received its matching press before the menu opened.
-    for (unsigned index = 0; index < 5; ++index) {
-        if ((mouse.usButtonFlags & (RI_MOUSE_LEFT_BUTTON_UP << (2 * index))) &&
-            (held_buttons_ & (1u << index)) == 0) return false;
+bool WindowInput::process_raw_mouse(HWND window, HANDLE device, const RAWMOUSE& mouse, bool overlay) {
+    input::PointerPacket packet{.device=reinterpret_cast<std::uintptr_t>(device), .raw=true};
+    if (mouse.usButtonFlags) {
+        for (unsigned index = 0; index < input::mouse_button_count; ++index) {
+            if (mouse.usButtonFlags & (RI_MOUSE_LEFT_BUTTON_DOWN << (2 * index))) packet.down |= 1u << index;
+            if (mouse.usButtonFlags & (RI_MOUSE_LEFT_BUTTON_UP << (2 * index))) packet.up |= 1u << index;
+        }
     }
-    const DWORD position = GetMessagePos();
-    POINT point{GET_X_LPARAM(position), GET_Y_LPARAM(position)};
-    if (ScreenToClient(window, &point)) {
-        push({.kind=Kind::move, .x=static_cast<float>(point.x), .y=static_cast<float>(point.y)});
+    const auto route = router_.pointer(packet, overlay);
+    if (overlay && (route.consume || route.menu_up)) {
+        std::optional<Event> wheel;
+        if (route.consume && (mouse.usButtonFlags & (RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL))) {
+            const float delta = static_cast<float>(static_cast<SHORT>(mouse.usButtonData)) / WHEEL_DELTA;
+            wheel = Event{.kind=Kind::wheel, .x=mouse.usButtonFlags & RI_MOUSE_HWHEEL ? -delta : 0.0f,
+                          .y=mouse.usButtonFlags & RI_MOUSE_WHEEL ? delta : 0.0f};
+        }
+        const DWORD position = GetMessagePos();
+        pointer_events(window, route, client_position(window, {GET_X_LPARAM(position), GET_Y_LPARAM(position)}), wheel);
     }
-    for (unsigned index = 0; index < 5; ++index) {
-        if (mouse.usButtonFlags & (RI_MOUSE_LEFT_BUTTON_DOWN << (2 * index))) button(window, index, true);
-        if (mouse.usButtonFlags & (RI_MOUSE_LEFT_BUTTON_UP << (2 * index))) button(window, index, false);
+    if (enabled()) return route.consume;
+    if (routing_) {
+        pass_through(window);
+        router_.pointer(packet, false);
     }
-    if (mouse.usButtonFlags & (RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL)) {
-        const float delta = static_cast<float>(static_cast<SHORT>(mouse.usButtonData)) / WHEEL_DELTA;
-        push({.kind=Kind::wheel, .x=mouse.usButtonFlags & RI_MOUSE_HWHEEL ? -delta : 0.0f,
-              .y=mouse.usButtonFlags & RI_MOUSE_WHEEL ? delta : 0.0f});
-    }
-    return true;
+    return false;
 }
 
 void WindowInput::toggle(HWND window) {
-    const auto state = menu_state_.load(std::memory_order_relaxed);
-    if (state & 1u) {
+    if (open()) {
         close_menu(window);
         return;
     }
-    POINT point{};
-    if (GetCursorPos(&point) && ScreenToClient(window, &point)) {
-        push({.kind=Kind::move, .x=static_cast<float>(point.x), .y=static_cast<float>(point.y)});
-    }
     start_mouse(window);
-    menu_state_.store(state + 1, std::memory_order_release);
+    events_.set_open(true);
+    if (!open()) {
+        pass_through(window);
+        return;
+    }
+    push(window, {.kind=Kind::focus, .pressed=true});
+    POINT point{};
+    if (GetCursorPos(&point)) {
+        if (const auto position = client_position(window, point)) push(window, *position);
+    }
 }
 
 void WindowInput::close_menu(HWND window) {
-    const auto state = menu_state_.load(std::memory_order_relaxed);
-    if (state & 1u) menu_state_.store(state + 1, std::memory_order_release);
-    cancel(window);
+    events_.set_open(false);
+    finish_close(window);
 }
 
-void WindowInput::cancel(HWND window) {
-    {
-        const std::scoped_lock lock(events_mutex_);
-        events_[0] = {Kind::reset};
-        event_count_ = 1;
-    }
-    held_buttons_ = 0;
-    if (owns_capture_) {
-        owns_capture_ = false;
-        if (GetCapture() == window) ReleaseCapture();
-    }
+void WindowInput::finish_close(HWND window) {
+    cancel_interaction(window);
     if (mouse_hook_) {
         UnhookWindowsHookEx(mouse_hook_);
         mouse_hook_ = nullptr;
         mouse_owner_.store(nullptr, std::memory_order_release);
     }
-    raw_mouse_ = nullptr;
-    wants_text_.store(false, std::memory_order_relaxed);
 }
 
-void WindowInput::position(LPARAM client_position) {
-    push({.kind=Kind::move, .x=static_cast<float>(GET_X_LPARAM(client_position)),
-          .y=static_cast<float>(GET_Y_LPARAM(client_position))});
+void WindowInput::cancel_interaction(HWND window) {
+    router_.cancel_menu();
+    release_capture(window);
 }
 
-void WindowInput::push(Event event) {
-    const std::scoped_lock lock(events_mutex_);
-    if (event.kind == Kind::move && event_count_ && events_[event_count_ - 1].kind == Kind::move) {
-        events_[event_count_ - 1] = event;
-        return;
-    }
-    if (event_count_ == events_.size()) {
-        // Drop the backlog as a unit so a discarded key-up cannot leave ImGui stuck.
-        events_[0] = {Kind::reset};
-        event_count_ = 1;
-    }
-    events_[event_count_++] = event;
-}
-
-void WindowInput::apply(ImGuiIO& io, gui::Gui& gui, HWND window, const RECT& client) {
-    const float scale_x = io.DisplaySize.x / static_cast<float>(client.right);
-    const float scale_y = io.DisplaySize.y / static_cast<float>(client.bottom);
-    std::array<Event, queue_capacity> events;
-    std::size_t count{};
-    {
-        const std::scoped_lock lock(events_mutex_);
-        count = event_count_;
-        std::copy_n(events_.begin(), count, events.begin());
-        event_count_ = 0;
-    }
-    bool native_pointer_action = false;
-    for (std::size_t i = 0; i < count; ++i) {
-        const auto& event = events[i];
-        switch (event.kind) {
-        case Kind::reset:
-            clear_input(io, gui);
-            sampling_mouse_ = false;
-            sampled_buttons_ = previously_held_ = 0;
-            native_pointer_action = false;
-            break;
-        case Kind::focus: io.AddFocusEvent(event.pressed); break;
-        case Kind::move: io.AddMousePosEvent(event.x * scale_x, event.y * scale_y); break;
-        case Kind::button:
-            sampled_buttons_ &= ~(1u << event.value);
-            io.AddMouseButtonEvent(static_cast<int>(event.value), event.pressed);
-            native_pointer_action = true;
-            break;
-        case Kind::wheel:
-            io.AddMouseWheelEvent(event.x, event.y);
-            native_pointer_action = true;
-            break;
-        case Kind::key:
-            io.AddKeyEvent(ImGuiMod_Ctrl, (event.modifiers & ctrl) != 0);
-            io.AddKeyEvent(ImGuiMod_Shift, (event.modifiers & shift) != 0);
-            io.AddKeyEvent(ImGuiMod_Alt, (event.modifiers & alt) != 0);
-            io.AddKeyEvent(ImGuiMod_Super, (event.modifiers & super) != 0);
-            if (event.value != ImGuiKey_None) io.AddKeyEvent(static_cast<ImGuiKey>(event.value), event.pressed);
-            break;
-        case Kind::text: io.AddInputCharacterUTF16(static_cast<ImWchar16>(event.value)); break;
-        case Kind::center: gui.center(); break;
-        }
-    }
-    io.MouseDrawCursor = false;
-    if (open() && GetForegroundWindow() == window) {
-        // Native clicks and wheel events retain their own positions. Hover
-        // still follows the OS pointer if the game stops delivering moves.
-        sample_mouse(io, window, client, scale_x, scale_y, !native_pointer_action);
-    }
-}
-
-void WindowInput::sample_mouse(ImGuiIO& io, HWND window, const RECT& client, float scale_x, float scale_y,
-                               bool sample_position) {
-    POINT screen{};
-    if (!GetCursorPos(&screen)) return;
-    POINT point = screen;
-    if (!ScreenToClient(window, &point)) return;
-    const HWND hit = PtInRect(&client, point) ? WindowFromPoint(screen) : nullptr;
-    const bool over_client = hit && (hit == window || GetAncestor(hit, GA_ROOT) == window);
-    const bool using_native_buttons = native_buttons_.load(std::memory_order_relaxed);
-    const auto update_position = [&] {
-        const bool dragging = std::ranges::any_of(io.MouseDown, [](bool down) { return down; });
-        if (over_client || sampled_buttons_ || dragging) {
-            io.AddMousePosEvent(static_cast<float>(point.x) * scale_x, static_cast<float>(point.y) * scale_y);
-        } else {
-            io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
-        }
-    };
-    if (sample_position) update_position();
-    CURSORINFO cursor{sizeof(cursor)};
-    io.MouseDrawCursor = over_client && (!GetCursorInfo(&cursor) || !cursor.hCursor || (cursor.flags & CURSOR_SHOWING) == 0);
-    if (using_native_buttons && !sampled_buttons_) return;
-
-    // A game using a polled input API may have no mouse messages to dispatch.
-    const bool swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
-    const int buttons[] = {swapped ? VK_RBUTTON : VK_LBUTTON, swapped ? VK_LBUTTON : VK_RBUTTON,
-                           VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2};
-    unsigned physical = 0;
-    for (unsigned index = 0; index < std::size(buttons); ++index) {
-        if (GetAsyncKeyState(buttons[index]) < 0) physical |= 1u << index;
-    }
-    if (!sampling_mouse_) {
-        previously_held_ = physical;
-        sampling_mouse_ = true;
-    }
-    previously_held_ &= physical;
-    const unsigned allowed = over_client && !using_native_buttons ? ~0u : sampled_buttons_;
-    const unsigned next = physical & ~previously_held_ & allowed;
-    if (!sample_position && next != sampled_buttons_) update_position();
-    for (unsigned index = 0; index < std::size(buttons); ++index) {
-        const unsigned bit = 1u << index;
-        if ((next ^ sampled_buttons_) & bit) io.AddMouseButtonEvent(static_cast<int>(index), (next & bit) != 0);
-    }
-    sampled_buttons_ = next;
+void WindowInput::push(HWND window, std::span<const Event> packet) {
+    if (!events_.push(packet)) cancel_interaction(window);
 }
 
 } // namespace nfs::game

@@ -1,8 +1,15 @@
 #include "window_input.hpp"
+#include "imgui_input_adapter.hpp"
+#include "gui.hpp"
+#include "log.hpp"
+
+#include <imgui_internal.h>
 
 #include <array>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 
 namespace {
@@ -317,7 +324,7 @@ void destroyed_window_rebind() {
 }
 
 void raw_keyboard_routes() {
-    nfs::game::RawKeyboard input;
+    nfs::input::InputRouter input;
     int first_keyboard{}, second_keyboard{};
     const auto packet = [&](HANDLE device, USHORT key, USHORT scan, USHORT flags, bool open,
                             bool shortcut = false, bool system = false, bool held_at_open = false) {
@@ -325,7 +332,7 @@ void raw_keyboard_routes() {
         raw.MakeCode = scan;
         raw.Flags = flags;
         raw.VKey = key;
-        return input.consume(device, raw, open, shortcut, system, held_at_open);
+        return input.raw_key(raw_key_event(device, raw), open, shortcut, system, held_at_open);
     };
 
     constexpr USHORT w = 0x11;
@@ -366,10 +373,223 @@ void raw_keyboard_routes() {
         "The Raw Input filter trapped a system shortcut");
 
     require(packet(&first_keyboard, 'W', w, 0, true), "Menu-owned key setup failed");
-    input.clear(); // The game releases its devices when the window loses focus.
+    input.lose_focus(); // The game releases its devices when the window loses focus.
     require(!packet(&first_keyboard, 'W', w, RI_KEY_BREAK, false) &&
             !packet(&first_keyboard, 'W', w, 0, false) &&
             !packet(&first_keyboard, 'W', w, RI_KEY_BREAK, false), "Focus reset retained stale raw ownership");
+}
+
+void overflow_and_late_frame() {
+    WindowInput input(VK_INSERT);
+    GameKeys keys;
+    const GameWindow game(keys, nullptr);
+    attach_input(input, game.hwnd);
+    const auto key = [&](UINT message, WPARAM value, LPARAM flags = 0) {
+        SendMessageW(game.hwnd, message, value, flags | 1);
+    };
+    const auto overflow = [&] {
+        const auto generation = input.menu_session();
+        for (std::size_t i = 0; i <= nfs::input::InputBatch::capacity; ++i) {
+            SendMessageW(game.hwnd, WM_CHAR, 'x', 1);
+        }
+        require(input.open() && input.menu_session() != generation, "Queue did not reset inside the open menu");
+    };
+    const auto toggle = [&] {
+        key(WM_KEYDOWN, VK_INSERT);
+        key(WM_KEYUP, VK_INSERT, released);
+    };
+    const auto mouse = [&](UINT message, int x, int y) {
+        SendMessageW(game.hwnd, message, message == WM_LBUTTONDOWN ? MK_LBUTTON : 0, MAKELPARAM(x, y));
+    };
+
+    SendMessageW(game.hwnd, WM_SETFOCUS, 0, 0);
+    key(WM_KEYDOWN, 'W');
+    toggle();
+    const LPARAM a_scan = static_cast<LPARAM>(MapVirtualKeyW('A', MAPVK_VK_TO_VSC)) << 16;
+    require(a_scan != 0, "Could not map the test character on the current keyboard layout");
+    key(WM_KEYDOWN, 'A', a_scan);
+    require(keys.legacy['W'].down && !keys.legacy['A'].down, "Held game and GUI key precondition failed");
+
+    const std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(
+        ImGui::CreateContext(), ImGui::DestroyContext);
+    auto& io = ImGui::GetIO();
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    io.DisplaySize = {1280, 800};
+    constexpr RECT client{0, 0, 1280, 800};
+    nfs::gui::Gui gui;
+    nfs::Log log({});
+    gui.init({}, log);
+    gui.configure(io.DisplaySize, 1.0f);
+    struct ScaleWidget { ImVec4 bounds{}; bool seen{}; } scale;
+    gui.watch({&scale, [](void* context, const char* label, ImVec2 min, ImVec2 max) {
+        if (std::string_view(label) == "Interface scale") {
+            auto& widget = *static_cast<ScaleWidget*>(context);
+            widget.bounds = {min.x, min.y, max.x, max.y};
+            widget.seen = true;
+        }
+    }});
+    ImGuiInputAdapter adapter;
+    const auto draw = [&](const InputFrame& frame) {
+        adapter.apply(frame, io, gui, nullptr, client);
+        gui.begin_frame(1.0f / 60.0f, true);
+        gui.draw(ImTextureID_Invalid, false, frame.validity());
+        ImGui::EndFrame();
+    };
+    for (int i = 0; i < 3; ++i) draw(adapter.read(input));
+    const auto [left, top, right, bottom] = scale.bounds;
+    require(right > left && bottom > top, "Scale slider was not available");
+    const int x = static_cast<int>(left + (right - left) * .1f);
+    const int y = static_cast<int>((top + bottom) * .5f);
+    const auto before = gui.settings();
+    mouse(WM_MOUSEMOVE, x, y);
+    draw(adapter.read(input));
+    mouse(WM_LBUTTONDOWN, x, y);
+    draw(adapter.read(input));
+    require(GetCapture() == game.hwnd && ImGui::GetActiveID() && io.MouseDown[0] && gui.settings() == before,
+            "The scale test did not start an uncommitted native drag");
+
+    mouse(WM_LBUTTONUP, x, y);
+    const auto released_frame = adapter.read(input);
+    adapter.apply(released_frame, io, gui, nullptr, client);
+    gui.begin_frame(1.0f / 60.0f, true);
+    require(ImGui::IsMouseReleased(ImGuiMouseButton_Left), "Stale frame did not see the original native release");
+    input.request_close(game.hwnd, released_frame.generation);
+    struct ResetDuringDraw {
+        nfs::gui::InputValidity original;
+        const decltype(overflow)& reset;
+        const ScaleWidget& widget;
+        mutable bool observed_current{};
+        bool sample() const noexcept {
+            const bool current = original.valid();
+            if (current && widget.seen && !observed_current) {
+                observed_current = true;
+                reset();
+            }
+            return current;
+        }
+    } reset{released_frame.validity(), overflow, scale};
+    scale.seen = false;
+    const nfs::gui::InputValidity interleaved{
+        &reset,
+        [](const void* data) noexcept { return static_cast<const ResetDuringDraw*>(data)->sample(); },
+        [](const void* data, void* mutation_data, nfs::gui::InputValidity::Mutation mutation) noexcept {
+            const auto& state = *static_cast<const ResetDuringDraw*>(data);
+            // Hold the observation while the window publishes the reset,
+            // after the release was processed and before the state write.
+            static_cast<void>(state.sample());
+            return state.original.commit([&]() noexcept { mutation(mutation_data); });
+        }
+    };
+    gui.draw(ImTextureID_Invalid, false, interleaved);
+    ImGui::EndFrame();
+    require(reset.observed_current && !released_frame.validity().valid() && gui.settings() == before,
+            "A release already in the render frame committed after the concurrent reset");
+
+    input.wants_text(released_frame.generation, true);
+    MSG posted{};
+    while (PeekMessageW(&posted, game.hwnd, 0, 0, PM_REMOVE)) DispatchMessageW(&posted);
+    require(input.open(), "A delayed close survived an in-session reset");
+    key(WM_KEYUP, 'W', released);
+    key(WM_KEYDOWN, 'A', previous_down | a_scan);
+    SendMessageW(game.hwnd, WM_CHAR, 'a', a_scan | 1);
+    key(WM_KEYUP, 'A', released | a_scan);
+    require(!keys.legacy['W'].down && keys.legacy['W'].releases == 1 && keys.legacy['A'].releases == 0,
+            "Queue reset lost a game pair or revived a GUI key");
+    gui.center();
+    auto moved = gui.settings();
+    moved.position_x = 0.2f;
+    require(gui.apply_settings(moved), "Could not move the GUI before Home");
+    key(WM_KEYDOWN, VK_HOME);
+    key(WM_KEYUP, VK_HOME, released);
+    ImGui::GetCurrentContext()->WantTextInputNextFrame = 1;
+    const auto recovered = adapter.read(input);
+    adapter.apply(recovered, io, gui, nullptr, client);
+    gui.begin_frame(1.0f / 60.0f, true);
+    require(gui.settings().position_x == 0.5f && io.InputQueueCharacters.empty() &&
+            !io.WantTextInput && !io.MouseDown[0], "Old text, feedback or mouse state was restored");
+    gui.draw(ImTextureID_Invalid, false, recovered.validity());
+    ImGui::EndFrame();
+
+    mouse(WM_MOUSEMOVE, x, y);
+    draw(adapter.read(input));
+    mouse(WM_LBUTTONDOWN, x, y);
+    draw(adapter.read(input));
+    require(ImGui::GetActiveID() && GetCapture() == game.hwnd, "A new gesture did not start after overflow");
+    mouse(WM_MOUSEMOVE, x + 120, y);
+    const auto stale_press = adapter.read(input);
+    overflow();
+    require(GetCapture() != game.hwnd, "Overflow left Win32 mouse capture active");
+    draw(stale_press);
+    mouse(WM_LBUTTONDOWN, x, y);
+    draw(adapter.read(input));
+    require(!ImGui::GetActiveID() && !io.MouseDown[0], "A still-held button reactivated the slider after reset");
+    mouse(WM_LBUTTONUP, x, y);
+    draw(adapter.read(input));
+    require(gui.settings().scale == before.scale, "A late release committed the cancelled slider");
+    mouse(WM_LBUTTONDOWN, x, y);
+    draw(adapter.read(input));
+    mouse(WM_LBUTTONUP, x, y);
+    draw(adapter.read(input));
+    require(gui.settings().scale < before.scale && gui.settings().scale >= nfs::setting_limits::scale.min,
+            "A fresh scale gesture did not commit on release");
+
+    struct Clipboard {
+        const decltype(overflow)& reset;
+        unsigned writes{};
+        bool expected{};
+    } clipboard{overflow};
+    auto& platform = ImGui::GetPlatformIO();
+    const auto set_clipboard = platform.Platform_SetClipboardTextFn;
+    const auto clipboard_data = platform.Platform_ClipboardUserData;
+    platform.Platform_ClipboardUserData = &clipboard;
+    platform.Platform_SetClipboardTextFn = [](ImGuiContext*, const char* text) {
+        auto& state = *static_cast<Clipboard*>(ImGui::GetPlatformIO().Platform_ClipboardUserData);
+        ++state.writes;
+        state.expected = std::string_view(text) == "accepted";
+        // A native setter may dispatch window work. This would deadlock under the queue lock.
+        state.reset();
+    };
+    const auto clipboard_frame = adapter.read(input);
+    {
+        const ClipboardCommit gate{clipboard_frame.validity()};
+        ImGui::SetClipboardText("accepted");
+        ImGui::SetClipboardText("stale");
+    }
+    platform.Platform_SetClipboardTextFn = set_clipboard;
+    platform.Platform_ClipboardUserData = clipboard_data;
+    require(clipboard.writes == 1 && clipboard.expected && !clipboard_frame.validity().valid(),
+            "The clipboard command was not admitted atomically or work survived the reset");
+
+    toggle();
+    key(WM_KEYDOWN, 'D');
+    toggle();
+    SendMessageW(game.hwnd, WM_SIZE, SIZE_MINIMIZED, 0);
+    require(!input.open(), "Minimizing without a focus message left the menu active");
+    key(WM_KEYUP, 'D', released);
+    require(!keys.legacy['D'].down && keys.legacy['D'].releases == 1,
+            "Minimizing lost a game release without ending its focus");
+    SendMessageW(game.hwnd, WM_SIZE, SIZE_RESTORED, MAKELPARAM(1280, 800));
+    toggle();
+    require(input.open(), "The menu did not reopen after restore");
+
+    toggle();
+    key(WM_KEYDOWN, 'S');
+    toggle();
+    key(WM_KEYDOWN, 'B');
+    const auto retired = adapter.read(input);
+    input.revoke();
+    const WindowOperation detach{1, 2, WindowAction::detach};
+    require(input.publish(game.hwnd, detach) && input.dispatch(detach), "Could not queue recovery detach");
+    while (PeekMessageW(&posted, game.hwnd, 0, 0, PM_REMOVE)) DispatchMessageW(&posted);
+    require(input.completed(detach), "Could not detach the old graphics binding");
+    attach_input(input, game.hwnd, {2, 3, WindowAction::attach});
+    SendMessageW(game.hwnd, WM_SETFOCUS, 0, 0);
+    toggle();
+    require(input.open() && !retired.validity().valid(), "Rebinding admitted a retired render batch");
+    key(WM_KEYDOWN, 'S', previous_down);
+    key(WM_KEYUP, 'S', released);
+    require(!keys.legacy['S'].down && keys.legacy['S'].presses == 1 && keys.legacy['S'].releases == 1,
+            "A release was lost during same-window device recovery");
 }
 
 } // namespace
@@ -387,7 +607,8 @@ int main() {
         window_operations_and_disabled_input();
         destroyed_window_rebind();
         raw_keyboard_routes();
-        std::cout << "Game and GUI kept their own keyboard sequences.\n";
+        overflow_and_late_frame();
+        std::cout << "Win32 and ImGui input ownership, reset and recovery passed.\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

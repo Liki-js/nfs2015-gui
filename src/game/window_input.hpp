@@ -1,16 +1,18 @@
 #pragma once
 
-#include "raw_keyboard.hpp"
+#include "input_queue.hpp"
+#include "input_router.hpp"
 #include "runtime_lifecycle.hpp"
+
+#include <Windows.h>
 
 #include <array>
 #include <atomic>
 #include <mutex>
 
-struct ImGuiIO;
-namespace nfs::gui { class Gui; }
-
 namespace nfs::game {
+
+[[nodiscard]] input::RawKey raw_key_event(HANDLE device, const RAWKEYBOARD& key) noexcept;
 
 class WindowInput {
 public:
@@ -21,15 +23,23 @@ public:
     [[nodiscard]] bool destroyed(BindingId binding) const;
     void discard_bootstrap(HWND window, BindingId binding);
     bool authorize(HWND window, WindowOperation operation);
-    void revoke() noexcept { enabled_.store(false, std::memory_order_release); }
-    [[nodiscard]] UINT_PTR menu_session() const {
-        const auto state = menu_state_.load(std::memory_order_acquire);
-        return (state & 1u) && enabled_.load(std::memory_order_acquire) ? state : 0;
+    void revoke() noexcept { events_.set_enabled(false); }
+    [[nodiscard]] input::Generation menu_session() const {
+        const auto generation = events_.generation();
+        return input::InputQueue::open(generation) ? generation : 0;
     }
     [[nodiscard]] bool open() const { return menu_session() != 0; }
-    void request_close(HWND window, UINT_PTR session);
-    void apply(ImGuiIO& io, gui::Gui& gui, HWND window, const RECT& client);
-    void wants_text(bool value) { wants_text_.store(value, std::memory_order_relaxed); }
+    void request_close(HWND window, input::Generation generation);
+    void take_input(input::InputBatch& batch) { events_.take(batch); }
+    [[nodiscard]] bool current(input::Generation generation) const noexcept {
+        return events_.current(generation);
+    }
+    template<class Apply>
+    [[nodiscard]] bool commit(input::Generation generation, Apply&& apply) noexcept {
+        return events_.commit(generation, apply);
+    }
+    [[nodiscard]] bool native_buttons() const { return native_buttons_.load(std::memory_order_relaxed); }
+    void wants_text(input::Generation generation, bool value);
 
 private:
     enum class Delivery { pending, handling, complete };
@@ -38,17 +48,6 @@ private:
         WindowOperation operation;
         Delivery delivery{Delivery::pending};
     };
-    enum class Kind { reset, focus, move, button, wheel, key, text, center };
-    enum class KeyOwner : unsigned char { none, game, menu, shortcut };
-    struct Event {
-        Kind kind;
-        unsigned value{};
-        unsigned modifiers{};
-        bool pressed{};
-        float x{};
-        float y{};
-    };
-
     static LRESULT CALLBACK attach_hook(int code, WPARAM wparam, LPARAM lparam);
     static LRESULT CALLBACK mouse_hook(int code, WPARAM wparam, LPARAM lparam);
     static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam,
@@ -57,24 +56,28 @@ private:
     bool process_key(HWND window, UINT message, WPARAM key, LPARAM state);
     bool process_mouse(HWND window, UINT message, WPARAM wparam, LPARAM position);
     bool process_raw_input(HWND window, WPARAM source, LPARAM handle, bool interactive);
-    bool process_raw_mouse(HWND window, const RAWMOUSE& mouse);
-    void button(HWND window, unsigned index, bool down);
+    bool process_raw_mouse(HWND window, HANDLE device, const RAWMOUSE& mouse, bool open);
+    void pointer_events(HWND window, input::PointerRoute route, std::optional<input::Event> position,
+                        std::optional<input::Event> wheel = std::nullopt);
+    void release_capture(HWND window);
     void refresh_raw_devices(HWND window);
+    void remember_unobserved_keys(HWND window);
     void start_mouse(HWND window);
     void toggle(HWND window);
     void close_menu(HWND window);
-    void cancel(HWND window);
+    void finish_close(HWND window);
+    void cancel_interaction(HWND window);
+    [[nodiscard]] bool enabled() const noexcept { return input::InputQueue::enabled(events_.generation()); }
+    [[nodiscard]] unsigned gui_modifiers() const;
     void handle_operation(HWND window, WPARAM action, LPARAM id);
     void detach(HWND window, std::optional<WindowOperation> operation = std::nullopt);
     void pass_through(HWND window);
-    void position(LPARAM client_position);
-    void push(Event event);
-    void sample_mouse(ImGuiIO& io, HWND window, const RECT& client, float scale_x, float scale_y, bool sample_position);
+    void push(HWND window, std::span<const input::Event> packet);
+    void push(HWND window, input::Event event) { push(window, std::span{&event, 1}); }
 
     static std::atomic<WindowInput*> pending_;
     static std::atomic<WindowInput*> mouse_owner_;
     static constexpr UINT_PTR subclass_id = 1;
-    static constexpr std::size_t queue_capacity = 256;
     static constexpr WPARAM close_message = 3;
 
     const UINT attach_message_;
@@ -88,31 +91,21 @@ private:
     HHOOK attach_hook_handle_{};
     std::atomic<HWND> window_{};
     std::atomic_bool ready_{};
-    std::atomic_bool enabled_{};
-    // Odd when open. Only the window thread advances this counter.
-    std::atomic<UINT_PTR> menu_state_{};
-    std::atomic_bool wants_text_{};
-    std::mutex events_mutex_;
-    std::array<Event, queue_capacity> events_;
-    std::size_t event_count_{};
+    input::InputQueue events_;
+    std::atomic<input::Generation> text_generation_{};
     std::atomic_bool native_buttons_{};
 
     // Owned by the game window's thread.
-    std::array<KeyOwner, 512> key_owners_{};
-    RawKeyboard raw_keys_;
+    input::InputRouter router_;
     std::array<BYTE, 256> held_at_open_{};
-    unsigned held_buttons_{};
+    std::array<BYTE, 256> unobserved_keys_{};
     bool owns_capture_{};
     bool focused_{};
+    bool minimized_{};
     bool routing_{};
     HHOOK mouse_hook_{};
-    HWND raw_mouse_{};
+    bool raw_mouse_{};
     bool raw_keyboard_{};
-
-    // Used on the render thread for an input path with no Win32 button messages.
-    unsigned sampled_buttons_{};
-    unsigned previously_held_{};
-    bool sampling_mouse_{};
 };
 
 } // namespace nfs::game

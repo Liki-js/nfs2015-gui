@@ -58,7 +58,8 @@ FrameGui::FrameGui(ID3D11DeviceContext& immediate, Log& log, bool enable_blur) :
     }
 }
 
-FrameGuiResult FrameGui::render(ID3D11RenderTargetView& target, gui::Gui& gui, bool effects) {
+FrameGuiResult FrameGui::render(ID3D11RenderTargetView& target, gui::Gui& gui, bool effects,
+                                const gui::InputValidity* input) {
     D3D11_RENDER_TARGET_VIEW_DESC output{};
     target.GetDesc(&output);
     ComPtr<ID3D11Device> target_device;
@@ -83,7 +84,8 @@ FrameGuiResult FrameGui::render(ID3D11RenderTargetView& target, gui::Gui& gui, b
         }
     }
 
-    gui.draw(filtered ? reinterpret_cast<ImTextureID>(filtered) : ImTextureID_Invalid, effects);
+    gui.draw(filtered ? reinterpret_cast<ImTextureID>(filtered) : ImTextureID_Invalid, effects,
+             input ? *input : gui::InputValidity{});
     ImGui::Render();
     auto* output_view = &target;
     context_->OMSetRenderTargets(1, &output_view, nullptr);

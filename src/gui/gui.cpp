@@ -69,18 +69,19 @@ void Gui::begin_frame(float seconds, bool reduced_motion) {
     }
     recenter_pending_ = false;
 
+    if (cancel_pending_) {
+        cancel_pending_ = false;
+        general_.cancel_input();
+        ImGui::ClearActiveID();
+        if (!GImGui->OpenPopupStack.empty()) ImGui::ClosePopupToLevel(0, false);
+        GImGui->WantTextInputNextFrame = -1;
+    }
     ImGui::NewFrame();
     // ImGui ends the move on release. Keep that frame's pointer position too.
     const auto& io = ImGui::GetIO();
     if (drag_ && (io.MouseDown[ImGuiMouseButton_Left] || ImGui::IsMouseReleased(ImGuiMouseButton_Left)) &&
         ImGui::IsMousePosValid(&io.MousePos)) {
         drag_->offset = io.MousePos - drag_->pointer;
-    }
-    if (cancel_pending_) {
-        cancel_pending_ = false;
-        general_.cancel_input();
-        ImGui::ClearActiveID();
-        if (!GImGui->OpenPopupStack.empty()) ImGui::ClosePopupToLevel(0, false);
     }
     const float step = std::isfinite(seconds) ? std::clamp(seconds, 0.0f, 0.1f) : 0.0f;
     animations_.begin(step, settings_.animation_speed, reduced_motion);
@@ -110,19 +111,22 @@ bool Gui::take_close_request() { return std::exchange(close_requested_, false); 
 void Gui::cancel_input() {
     cancel_pending_ = true;
     close_requested_ = false;
+    recenter_pending_ = false;
+    drag_.reset();
 }
 
-void Gui::center() {
-    set_panel_position(0.5f, 0.5f);
-    recenter_pending_ = true;
+void Gui::center(InputValidity input) {
+    set_panel_position(0.5f, 0.5f, input, true);
 }
 
-void Gui::set_panel_position(float x, float y) {
-    if (settings_.position_x == x && settings_.position_y == y) return;
+void Gui::set_panel_position(float x, float y, InputValidity input, bool recenter) {
+    if (!recenter && settings_.position_x == x && settings_.position_y == y) return;
     auto edited = settings_;
     edited.position_x = x;
     edited.position_y = y;
-    static_cast<void>(commit_settings(edited));
+    static_cast<void>(input.commit([&]() noexcept {
+        if (commit_settings(edited) && recenter) recenter_pending_ = true;
+    }));
 }
 
 bool Gui::needs_blur() const {
@@ -206,7 +210,7 @@ void Gui::draw_chrome(ImVec2 min, ImVec2 max, ImTextureID blurred_scene, bool ef
     draw.PopClipRect();
 }
 
-void Gui::draw(ImTextureID blurred_scene, bool effects) {
+void Gui::draw(ImTextureID blurred_scene, bool effects, InputValidity input) {
     const auto& t = theme_;
     const float fade = visibility_.value();
     panel_ = {};
@@ -226,7 +230,7 @@ void Gui::draw(ImTextureID blurred_scene, bool effects) {
             ? std::clamp(drag_->origin.x + drag_->offset.x / travel.x, 0.0f, 1.0f) : settings_.position_x;
         const float y = travel.y > 0.0f
             ? std::clamp(drag_->origin.y + drag_->offset.y / travel.y, 0.0f, 1.0f) : settings_.position_y;
-        set_panel_position(x, y);
+        set_panel_position(x, y, input);
     }
     const ImVec2 fixed{
         std::floor(margin + settings_.position_x * travel.x),
@@ -241,11 +245,12 @@ void Gui::draw(ImTextureID blurred_scene, bool effects) {
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
         ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus;
-    if (!visible_) flags |= ImGuiWindowFlags_NoInputs;
+    const bool interactive = visible_ && input.valid();
+    if (!interactive) flags |= ImGuiWindowFlags_NoInputs;
     const bool available = ImGui::Begin(panel_window, nullptr, flags);
     ImGui::PopStyleVar();
     if (available) {
-        struct Page { const char* label; void (Gui::*draw)(Widgets&); };
+        struct Page { const char* label; void (Gui::*draw)(Widgets&, InputValidity); };
         struct Category { const char* label; NavIcon icon; std::span<const Page> pages; };
         static constexpr Page main_pages[] = {{"General", &Gui::draw_general}, {"Statistics", &Gui::draw_frame_rate}};
         const auto main_count = frame_rate_ ? std::size(main_pages) : std::size_t{1};
@@ -257,7 +262,7 @@ void Gui::draw(ImTextureID blurred_scene, bool effects) {
         const float body_height = std::max(1.0f, size.y - header - t.px(t.m.border * 2));
         ImGui::SetCursorScreenPos(pos + ImVec2(t.px(t.m.header_x), t.px(t.m.header_y)));
         const ImGuiWindowFlags child_flags = ImGuiWindowFlags_NoBackground |
-            (visible_ ? ImGuiWindowFlags_None : ImGuiWindowFlags_NoInputs);
+            (interactive ? ImGuiWindowFlags_None : ImGuiWindowFlags_NoInputs);
         const float close_size = t.px(t.m.nav_row);
         const bool nav_visible = ImGui::BeginChild("##categories",
             {std::max(1.0f, size.x - close_size - t.px(t.m.header_x * 2 + t.m.gap)), t.px(t.m.nav_row + t.m.gap)},
@@ -273,8 +278,10 @@ void Gui::draw(ImTextureID blurred_scene, bool effects) {
                     ImGui::CalcTextSize(category.label).x + t.px(t.m.nav_pad * 2) + icon_space);
                 if (widgets.nav(category.label, {width, t.px(t.m.nav_row)}, index == category_, true, category.icon)) {
                     if (category_ != index) {
-                        category_ = index;
-                        page_ = 0;
+                        static_cast<void>(input.commit([&]() noexcept {
+                            category_ = index;
+                            page_ = 0;
+                        }));
                     }
                 }
                 if (index == category_) {
@@ -290,7 +297,9 @@ void Gui::draw(ImTextureID blurred_scene, bool effects) {
         ImGui::SetCursorScreenPos({pos.x + size.x - t.px(t.m.header_x) - close_size, pos.y + t.px(t.m.header_y)});
         // The close button is available next to a non-modal menu popup.
         ImGui::PushItemFlag(ImGuiItemFlags_NoWindowHoverableCheck, true);
-        close_requested_ |= ImGui::InvisibleButton("Close menu", {close_size, close_size}, ImGuiButtonFlags_EnableNav);
+        if (ImGui::InvisibleButton("Close menu", {close_size, close_size}, ImGuiButtonFlags_EnableNav)) {
+            static_cast<void>(input.commit([&]() noexcept { close_requested_ = true; }));
+        }
         ImGui::PopItemFlag();
         widgets.observe("Close menu");
         const bool hovered = ImGui::IsItemHovered(), held = ImGui::IsItemActive();
@@ -313,8 +322,8 @@ void Gui::draw(ImTextureID blurred_scene, bool effects) {
             t.push_text(TextRole::navigation);
             for (std::size_t index = 0; index < active_category.pages.size(); ++index) {
                 if (widgets.nav(active_category.pages[index].label, {ImGui::GetContentRegionAvail().x, t.px(t.m.nav_row)},
-                                index == page_, false)) {
-                    page_ = index;
+                                index == page_, false) && index != page_) {
+                    static_cast<void>(input.commit([&]() noexcept { page_ = index; }));
                 }
             }
             ImGui::PopFont();
@@ -337,14 +346,15 @@ void Gui::draw(ImTextureID blurred_scene, bool effects) {
         auto* content = ImGui::GetCurrentWindow();
         content_scrollbar_ = content->ScrollbarY ? ImGui::GetWindowScrollbarID(content, ImGuiAxis_Y) : 0;
         if (show_body) {
-            if (!active_category.pages.empty()) (this->*active_category.pages[page_].draw)(widgets);
+            if (!active_category.pages.empty()) (this->*active_category.pages[page_].draw)(widgets, input);
             const float scroll_y = ImGui::GetScrollY();
             if (scroll_restore_layouts_ != 0) {
                 // The first layout measures the content. The next includes the scrollbar.
                 if (scroll_y != content_scroll_y_) ImGui::SetScrollY(content_scroll_y_);
                 --scroll_restore_layouts_;
-            } else {
-                content_scroll_y_ = scroll_y;
+            } else if (scroll_y != content_scroll_y_ &&
+                       !input.commit([&]() noexcept { content_scroll_y_ = scroll_y; })) {
+                ImGui::SetScrollY(content_scroll_y_);
             }
         }
         ImGui::EndChild();
@@ -355,9 +365,13 @@ void Gui::draw(ImTextureID blurred_scene, bool effects) {
     ImGui::PopStyleVar();
 }
 
-void Gui::draw_general(Widgets& widgets) {
-    const auto edited = general_.draw(widgets, theme_, settings_, accent_clock_);
-    if (edited != settings_) static_cast<void>(commit_settings(edited));
+void Gui::draw_general(Widgets& widgets, InputValidity input) {
+    auto draft = general_;
+    const auto edited = draft.draw(widgets, theme_, settings_, accent_clock_);
+    const bool settings_changed = edited != settings_;
+    static_cast<void>(input.commit([&]() noexcept {
+        if (!settings_changed || commit_settings(edited)) general_ = draft;
+    }));
 }
 
 } // namespace nfs::gui

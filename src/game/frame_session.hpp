@@ -4,6 +4,7 @@
 #include "frame_rate.hpp"
 #include "gui.hpp"
 #include "frame_gui.hpp"
+#include "imgui_input_adapter.hpp"
 
 #include <d3d11_4.h>
 #include <dxgi.h>
@@ -45,6 +46,7 @@ private:
     const bool can_save_;
     const features::FrameRate& frame_rate_;
     gui::Gui gui_;
+    ImGuiInputAdapter imgui_input_;
     ImGuiContext* imgui_{};
     bool gui_initialized_{};
     bool backend_ready_{};

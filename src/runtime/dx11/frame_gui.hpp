@@ -7,7 +7,7 @@
 #include <memory>
 
 namespace nfs { class Log; }
-namespace nfs::gui { class Gui; }
+namespace nfs::gui { class Gui; class InputValidity; }
 
 namespace nfs::dx11 {
 
@@ -23,7 +23,8 @@ public:
     // and its DX11 backend must use this target's dimensions and immediate context.
     // The caller owns the single-sample SDR UNORM target and swap chain. The target
     // is borrowed for this call. The pass ends the ImGui frame and restores D3D11 state.
-    [[nodiscard]] FrameGuiResult render(ID3D11RenderTargetView& target, gui::Gui& gui, bool effects);
+    [[nodiscard]] FrameGuiResult render(ID3D11RenderTargetView& target, gui::Gui& gui, bool effects,
+                                        const gui::InputValidity* input = nullptr);
 
     // Releases private surfaces. A resize does not require rebinding this pass.
     void reset_surfaces();

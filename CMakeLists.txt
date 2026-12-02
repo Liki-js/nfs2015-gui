@@ -120,15 +120,20 @@ add_library(nfs_min_hook STATIC
     ${minhook_dir}/src/hde/hde64.c)
 target_include_directories(nfs_min_hook SYSTEM PUBLIC ${minhook_dir}/include)
 
+add_library(nfs_input_routing STATIC src/input/input_router.cpp src/input/input_queue.cpp)
+nfs_target(nfs_input_routing)
+target_include_directories(nfs_input_routing PUBLIC src/input)
+
+set(game_input_sources src/game/window_input.cpp src/game/imgui_input_adapter.cpp)
 add_library(nfs_game_asi MODULE
     src/game/entry.cpp
     src/game/frame_session.cpp
     src/game/runtime.cpp
-    src/game/window_input.cpp)
+    ${game_input_sources})
 nfs_windows_target(nfs_game_asi)
 target_compile_definitions(nfs_game_asi PRIVATE NFS_GUI_VERSION="${PROJECT_VERSION}")
 target_link_libraries(nfs_game_asi PRIVATE nfs_ui nfs_frame_rate nfs_settings_win32 nfs_log_win32
-    nfs_frame_gui_dx11 nfs_imgui_win32 nfs_imgui_dx11 nfs_min_hook d3d11 comctl32)
+    nfs_frame_gui_dx11 nfs_imgui_win32 nfs_imgui_dx11 nfs_min_hook nfs_input_routing d3d11 comctl32)
 set_target_properties(nfs_game_asi PROPERTIES
     OUTPUT_NAME NFS2015Gui SUFFIX ".asi"
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/runtime/$<CONFIG>/plugins")
@@ -180,11 +185,15 @@ if(BUILD_TESTING)
     target_link_libraries(nfs_settings_storage_tests PRIVATE nfs_settings_win32)
     add_test(NAME settings.storage COMMAND nfs_settings_storage_tests)
 
-    add_executable(nfs_game_input_tests tests/game_input_tests.cpp src/game/window_input.cpp)
+    add_executable(nfs_game_input_tests tests/game_input_tests.cpp ${game_input_sources})
     nfs_windows_target(nfs_game_input_tests)
     target_include_directories(nfs_game_input_tests PRIVATE src/game)
-    target_link_libraries(nfs_game_input_tests PRIVATE nfs_ui nfs_imgui_win32 comctl32)
+    target_link_libraries(nfs_game_input_tests PRIVATE nfs_ui nfs_imgui_win32 nfs_input_routing nfs_log_win32 comctl32)
     add_test(NAME game.keyboard COMMAND nfs_game_input_tests)
+    add_executable(nfs_input_routing_tests tests/input_routing_tests.cpp)
+    nfs_target(nfs_input_routing_tests)
+    target_link_libraries(nfs_input_routing_tests PRIVATE nfs_input_routing)
+    add_test(NAME game.input_routing COMMAND nfs_input_routing_tests)
     add_executable(nfs_game_lifecycle_tests tests/runtime_lifecycle_tests.cpp)
     nfs_target(nfs_game_lifecycle_tests)
     target_include_directories(nfs_game_lifecycle_tests PRIVATE src/game)
@@ -212,13 +221,15 @@ nfs_expect_links(nfs_gui_host_code PRIVATE nfs_ui nfs_frame_rate nfs_settings_wi
     d3d11 d3dcompiler dwmapi windowscodecs ole32 shell32 psapi)
 nfs_expect_links(nfs_gui_host PRIVATE nfs_gui_host_code)
 nfs_expect_links(nfs_min_hook)
+nfs_expect_links(nfs_input_routing)
 nfs_expect_links(nfs_game_asi PRIVATE nfs_ui nfs_frame_rate nfs_settings_win32 nfs_log_win32
-    nfs_frame_gui_dx11 nfs_imgui_win32 nfs_imgui_dx11 nfs_min_hook d3d11 comctl32)
+    nfs_frame_gui_dx11 nfs_imgui_win32 nfs_imgui_dx11 nfs_min_hook nfs_input_routing d3d11 comctl32)
 if(BUILD_TESTING)
     nfs_expect_links(nfs_gui_core_tests PRIVATE nfs_core nfs_settings)
     nfs_expect_links(nfs_frame_rate_tests PRIVATE nfs_frame_rate)
     nfs_expect_links(nfs_settings_storage_tests PRIVATE nfs_settings_win32)
-    nfs_expect_links(nfs_game_input_tests PRIVATE nfs_ui nfs_imgui_win32 comctl32)
+    nfs_expect_links(nfs_game_input_tests PRIVATE nfs_ui nfs_imgui_win32 nfs_input_routing nfs_log_win32 comctl32)
+    nfs_expect_links(nfs_input_routing_tests PRIVATE nfs_input_routing)
     nfs_expect_links(nfs_game_lifecycle_tests)
 endif()
 nfs_check_targets("${CMAKE_CURRENT_SOURCE_DIR}/src")

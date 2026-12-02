@@ -2,6 +2,7 @@
 
 #include "frame_rate_reading.hpp"
 #include "general_page.hpp"
+#include "input_validity.hpp"
 
 #include <optional>
 
@@ -18,13 +19,13 @@ public:
     void configure(ImVec2 display_size, float dpi_scale);
     // Starts the ImGui frame after the caller has fed input and prepared its renderer.
     void begin_frame(float seconds, bool reduced_motion);
-    void draw(ImTextureID blurred_scene = ImTextureID_Invalid, bool effects = true);
+    void draw(ImTextureID blurred_scene = ImTextureID_Invalid, bool effects = true, InputValidity input = {});
     [[nodiscard]] bool take_close_request();
     void toggle();
     void set_visible(bool visible);
     void hide_immediately();
     void cancel_input();
-    void center();
+    void center(InputValidity input = {});
     void watch(WidgetObserver observer) { observer_ = observer; }
     [[nodiscard]] bool visible() const { return visible_; }
     [[nodiscard]] float visibility() const { return visibility_.value(); }
@@ -43,10 +44,10 @@ private:
     };
 
     [[nodiscard]] bool commit_settings(const Settings& settings);
-    void set_panel_position(float x, float y);
+    void set_panel_position(float x, float y, InputValidity input, bool recenter = false);
     void draw_chrome(ImVec2 min, ImVec2 max, ImTextureID blurred_scene, bool effects) const;
-    void draw_general(Widgets& widgets);
-    void draw_frame_rate(Widgets& widgets);
+    void draw_general(Widgets& widgets, InputValidity input);
+    void draw_frame_rate(Widgets& widgets, InputValidity);
     void draw_hotkey(ImVec2 position, bool outline) const;
     [[nodiscard]] const char* hotkey_text(char (&storage)[8]) const;
 

@@ -36,7 +36,7 @@ jobs:
           foreach ($config in 'Debug','Release') {
             ./cmake/VerifyTestLinks.ps1 -BuildDirectory $build -Configuration $config
             Build-Verified $build $config
-            ctest --test-dir $build -C $config --output-on-failure --no-tests=error -R '^(gui\.core|feature\.frame_rate|settings\.storage|game\.(keyboard|lifecycle))$'
+            ctest --test-dir $build -C $config --output-on-failure --no-tests=error -R '^(gui\.core|feature\.frame_rate|settings\.storage|game\.(keyboard|input_routing|lifecycle))$'
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           $fixture = 'out/asi-fixture'

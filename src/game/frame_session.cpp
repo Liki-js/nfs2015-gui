@@ -51,6 +51,7 @@ FrameSession::FrameSession(Log& log, std::filesystem::path fonts, std::filesyste
       can_save_(settings.status != SettingsStatus::unreadable && settings.status != SettingsStatus::unsupported),
       frame_rate_(frame_rate), gui_(settings.settings) {
     gui_.hide_immediately();
+    imgui_input_ = {};
     gui_.set_frame_rate(features::FrameRateStatus::unavailable);
 }
 
@@ -150,9 +151,7 @@ void FrameSession::release_device() noexcept {
 }
 
 void FrameSession::render(IDXGISwapChain& chain, HWND window, WindowInput& input) {
-    const auto menu_session = input.menu_session();
-    const bool open = menu_session != 0;
-    if (!open && !active()) return;
+    if (!input.open() && !active()) return;
     RECT client{};
     if (IsIconic(window) || !GetClientRect(window, &client) || client.right <= 0 || client.bottom <= 0) return;
 
@@ -184,19 +183,24 @@ void FrameSession::render(IDXGISwapChain& chain, HWND window, WindowInput& input
         std::clamp(std::chrono::duration<float>(started - previous_frame_).count(), 0.0001f, 0.1f);
     previous_frame_ = started;
 
+    const auto input_frame = imgui_input_.read(input);
+    const auto validity = input_frame.validity();
+    const ClipboardCommit clipboard{validity};
+    imgui_input_.apply(input_frame, io, gui_, window, client);
+    const bool open = input.open();
     if (!open && gui_.visible()) queue_save();
     gui_.set_visible(open);
     gui_.set_frame_rate(frame_rate_.read(started));
-    input.apply(io, gui_, window, client);
     gui_.configure(io.DisplaySize, ImGui_ImplWin32_GetDpiScaleForHwnd(window));
     if (multithread_ && !multithread_->GetMultithreadProtected()) {
         throw std::runtime_error("The game's immediate context is no longer protected");
     }
     ImGui_ImplDX11_NewFrame();
+    if (!validity.valid()) imgui_input_.cancel(io, gui_);
     gui_.begin_frame(io.DeltaTime, false);
     if (!active()) {
         ImGui::EndFrame();
-        input.wants_text(false);
+        input.wants_text(input_frame.generation, false);
         pass_->reset_surfaces();
         previous_frame_ = {};
         report_menu();
@@ -207,13 +211,15 @@ void FrameSession::render(IDXGISwapChain& chain, HWND window, WindowInput& input
     {
         // Serialize the whole D3D11 pass. The lock is released before Present.
         const ContextLock context_lock{multithread_.Get()};
-        result = pass_->render(*target.Get(), gui_, true);
+        result = pass_->render(*target.Get(), gui_, true, &validity);
     }
     if (result == dx11::FrameGuiResult::skipped) {
         throw std::runtime_error("The current render target was rejected by FrameGui");
     }
-    input.wants_text(open && io.WantTextInput);
-    if (gui_.take_close_request()) input.request_close(window, menu_session);
+    if (validity.valid()) {
+        input.wants_text(input_frame.generation, open && io.WantTextInput);
+        if (gui_.take_close_request()) input.request_close(window, input_frame.generation);
+    } else imgui_input_.cancel(io, gui_);
     const double ms = std::chrono::duration<double, std::milli>(Clock::now() - started).count();
     if (!frames_) log_.info(std::format("First GUI frame written on tid={} blur={} cpu_ms={:.3f}",
         GetCurrentThreadId(), result == dx11::FrameGuiResult::blurred, ms));
