@@ -23,12 +23,14 @@ struct Event {
 };
 
 using Generation = std::uint64_t;
+using GeometryRevision = std::uint64_t;
 
 struct InputBatch {
     static constexpr std::size_t capacity = 256;
     std::array<Event, capacity> events;
     std::size_t count{};
     Generation generation{};
+    GeometryRevision geometry{};
 };
 
 // The generation carries open and authorization flags so a reader can
@@ -38,8 +40,11 @@ public:
     void set_open(bool open);
     void set_enabled(bool enabled) noexcept;
     [[nodiscard]] bool close_if_current(Generation expected);
-    [[nodiscard]] bool push(std::span<const Event> packet);
-    void take(InputBatch& batch);
+    void geometry_changed();
+    [[nodiscard]] bool close_for_geometry(GeometryRevision expected, Generation menu);
+    [[nodiscard]] bool push(std::span<const Event> packet, GeometryRevision geometry);
+    [[nodiscard]] bool take(InputBatch& batch, GeometryRevision observed, bool new_geometry = false);
+    [[nodiscard]] GeometryRevision geometry() const noexcept { return geometry_.load(std::memory_order_acquire); }
     [[nodiscard]] Generation generation() const noexcept { return generation_.load(std::memory_order_acquire); }
     [[nodiscard]] static bool open(Generation generation) noexcept { return (generation & open_bit) != 0; }
     [[nodiscard]] static bool enabled(Generation generation) noexcept { return (generation & enabled_bit) != 0; }
@@ -62,11 +67,13 @@ private:
     static constexpr Generation open_bit = 1u;
     static constexpr Generation enabled_bit = 2u;
     void reset_locked(Generation previous, bool open, bool enabled);
+    void change_geometry_locked(bool keep_open);
 
     std::mutex mutex_;
     std::array<Event, InputBatch::capacity> events_;
     std::size_t count_{};
     std::atomic<Generation> generation_{};
+    std::atomic<GeometryRevision> geometry_{};
 };
 
 } // namespace nfs::input

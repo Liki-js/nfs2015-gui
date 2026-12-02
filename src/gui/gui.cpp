@@ -46,12 +46,24 @@ void Gui::init(const std::filesystem::path& fonts, Log& log) {
     io.ConfigInputTrickleEventQueue = true;
     theme_.init(fonts, log);
     content_scrollbar_ = 0;
-    scroll_restore_layouts_ = content_scroll_y_ > 0.0f ? 2u : 0u;
+    scroll_restore_layouts_ = content_scroll_units_ > 0.0f ? 2u : 0u;
 }
 
 void Gui::configure(ImVec2 display_size, float dpi_scale) {
+    configure_layout(display_size, effective_scale(dpi_scale, settings_.scale, display_size.x, display_size.y));
+}
+
+void Gui::configure_adaptive(Extent layout) {
+    configure_layout({layout.width, layout.height}, adaptive_scale(layout, settings_.scale));
+}
+
+void Gui::configure_layout(ImVec2 display_size, float scale) {
+    if (display_size != display_size_ || scale != layout_scale_) {
+        scroll_restore_layouts_ = content_scroll_units_ > 0.0f ? 2u : 0u;
+    }
     display_size_ = display_size;
-    theme_.update(effective_scale(dpi_scale, settings_.scale, display_size.x, display_size.y));
+    layout_scale_ = scale;
+    if (scale > 0.0f) theme_.update(scale);
 }
 
 void Gui::begin_frame(float seconds, bool reduced_motion) {
@@ -130,7 +142,7 @@ void Gui::set_panel_position(float x, float y, InputValidity input, bool recente
 }
 
 bool Gui::needs_blur() const {
-    return visibility_.value() > 0.002f && settings_.blur > 0.0f && settings_.opacity < 100.0f;
+    return layout_scale_ > 0.0f && visibility_.value() > 0.002f && settings_.blur > 0.0f && settings_.opacity < 100.0f;
 }
 
 const char* Gui::hotkey_text(char (&storage)[8]) const {
@@ -214,6 +226,7 @@ void Gui::draw(ImTextureID blurred_scene, bool effects, InputValidity input) {
     const auto& t = theme_;
     const float fade = visibility_.value();
     panel_ = {};
+    if (layout_scale_ == 0.0f) return;
     if (fade < 0.002f) {
         t.push_text(TextRole::key);
         draw_hotkey({t.px(25), display_size_.y - t.px(44)}, true);
@@ -350,11 +363,11 @@ void Gui::draw(ImTextureID blurred_scene, bool effects, InputValidity input) {
             const float scroll_y = ImGui::GetScrollY();
             if (scroll_restore_layouts_ != 0) {
                 // The first layout measures the content. The next includes the scrollbar.
-                if (scroll_y != content_scroll_y_) ImGui::SetScrollY(content_scroll_y_);
+                ImGui::SetScrollY(std::round(content_scroll_units_ * layout_scale_));
                 --scroll_restore_layouts_;
-            } else if (scroll_y != content_scroll_y_ &&
-                       !input.commit([&]() noexcept { content_scroll_y_ = scroll_y; })) {
-                ImGui::SetScrollY(content_scroll_y_);
+            } else if (const float units = scroll_y / layout_scale_; units != content_scroll_units_ &&
+                       !input.commit([&]() noexcept { content_scroll_units_ = units; })) {
+                ImGui::SetScrollY(std::round(content_scroll_units_ * layout_scale_));
             }
         }
         ImGui::EndChild();

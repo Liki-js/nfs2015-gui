@@ -144,7 +144,8 @@ void benchmark(Host& host, std::ostream& output, unsigned count, std::ostream* s
     for (auto& timer : times) timer = create_query(D3D11_QUERY_TIMESTAMP);
     const bool timestamps = disjoint && std::ranges::all_of(times, [](const auto& time) { return time.Get() != nullptr; });
     const char* timer_label = host.renderer().software() ? "WARP" : "GPU";
-    output << std::format("\n1280x800, {} frames per profile, no Present; mean / p50 / p95 / p99 in ms\n", count);
+    output << std::format("\n{}x{}, {} frames per profile, no Present; mean / p50 / p95 / p99 in ms\n",
+                          host.renderer().width(), host.renderer().height(), count);
     if (samples) *samples << "profile,frame,cpu_ms,gpu_ms,gpu_status,fullscreen_passes,copies,gui_draws\n";
     bool complete = true;
     bool read_timestamps = timestamps;

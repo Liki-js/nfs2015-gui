@@ -415,7 +415,7 @@ void overflow_and_late_frame() {
     auto& io = ImGui::GetIO();
     io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     io.DisplaySize = {1280, 800};
-    constexpr RECT client{0, 0, 1280, 800};
+    constexpr nfs::gui::OutputGeometry projection{{1280, 800}, {{0, 0}, {1280, 800}}};
     nfs::gui::Gui gui;
     nfs::Log log({});
     gui.init({}, log);
@@ -429,28 +429,29 @@ void overflow_and_late_frame() {
         }
     }});
     ImGuiInputAdapter adapter;
+    const auto read = [&] { return adapter.read(input, input.geometry_revision(), false); };
     const auto draw = [&](const InputFrame& frame) {
-        adapter.apply(frame, io, gui, nullptr, client);
+        adapter.apply(frame, io, gui, nullptr, projection);
         gui.begin_frame(1.0f / 60.0f, true);
         gui.draw(ImTextureID_Invalid, false, frame.validity());
         ImGui::EndFrame();
     };
-    for (int i = 0; i < 3; ++i) draw(adapter.read(input));
+    for (int i = 0; i < 3; ++i) draw(read());
     const auto [left, top, right, bottom] = scale.bounds;
     require(right > left && bottom > top, "Scale slider was not available");
     const int x = static_cast<int>(left + (right - left) * .1f);
     const int y = static_cast<int>((top + bottom) * .5f);
     const auto before = gui.settings();
     mouse(WM_MOUSEMOVE, x, y);
-    draw(adapter.read(input));
+    draw(read());
     mouse(WM_LBUTTONDOWN, x, y);
-    draw(adapter.read(input));
+    draw(read());
     require(GetCapture() == game.hwnd && ImGui::GetActiveID() && io.MouseDown[0] && gui.settings() == before,
             "The scale test did not start an uncommitted native drag");
 
     mouse(WM_LBUTTONUP, x, y);
-    const auto released_frame = adapter.read(input);
-    adapter.apply(released_frame, io, gui, nullptr, client);
+    const auto released_frame = read();
+    adapter.apply(released_frame, io, gui, nullptr, projection);
     gui.begin_frame(1.0f / 60.0f, true);
     require(ImGui::IsMouseReleased(ImGuiMouseButton_Left), "Stale frame did not see the original native release");
     input.request_close(game.hwnd, released_frame.generation);
@@ -502,8 +503,8 @@ void overflow_and_late_frame() {
     key(WM_KEYDOWN, VK_HOME);
     key(WM_KEYUP, VK_HOME, released);
     ImGui::GetCurrentContext()->WantTextInputNextFrame = 1;
-    const auto recovered = adapter.read(input);
-    adapter.apply(recovered, io, gui, nullptr, client);
+    const auto recovered = read();
+    adapter.apply(recovered, io, gui, nullptr, projection);
     gui.begin_frame(1.0f / 60.0f, true);
     require(gui.settings().position_x == 0.5f && io.InputQueueCharacters.empty() &&
             !io.WantTextInput && !io.MouseDown[0], "Old text, feedback or mouse state was restored");
@@ -511,27 +512,94 @@ void overflow_and_late_frame() {
     ImGui::EndFrame();
 
     mouse(WM_MOUSEMOVE, x, y);
-    draw(adapter.read(input));
+    draw(read());
     mouse(WM_LBUTTONDOWN, x, y);
-    draw(adapter.read(input));
+    draw(read());
     require(ImGui::GetActiveID() && GetCapture() == game.hwnd, "A new gesture did not start after overflow");
     mouse(WM_MOUSEMOVE, x + 120, y);
-    const auto stale_press = adapter.read(input);
+    const auto stale_press = read();
     overflow();
     require(GetCapture() != game.hwnd, "Overflow left Win32 mouse capture active");
     draw(stale_press);
     mouse(WM_LBUTTONDOWN, x, y);
-    draw(adapter.read(input));
+    draw(read());
     require(!ImGui::GetActiveID() && !io.MouseDown[0], "A still-held button reactivated the slider after reset");
     mouse(WM_LBUTTONUP, x, y);
-    draw(adapter.read(input));
+    draw(read());
     require(gui.settings().scale == before.scale, "A late release committed the cancelled slider");
     mouse(WM_LBUTTONDOWN, x, y);
-    draw(adapter.read(input));
+    draw(read());
     mouse(WM_LBUTTONUP, x, y);
-    draw(adapter.read(input));
+    draw(read());
     require(gui.settings().scale < before.scale && gui.settings().scale >= nfs::setting_limits::scale.min,
             "A fresh scale gesture did not commit on release");
+
+    for (const bool buffer_first : {false, true}) {
+        const auto geometry_settings = gui.settings();
+        mouse(WM_MOUSEMOVE, x, y);
+        draw(read());
+        mouse(WM_LBUTTONDOWN, x, y);
+        draw(read());
+        require(ImGui::GetActiveID() && GetCapture() == game.hwnd, "Resize fixture could not hold the scale slider");
+        const auto observed = input.geometry_revision();
+        mouse(WM_LBUTTONUP, x + 120, y);
+        const auto old_geometry = read();
+        adapter.apply(old_geometry, io, gui, nullptr, projection);
+        gui.begin_frame(1.0f / 60.0f, true);
+        require(old_geometry.validity().valid() && ImGui::IsMouseReleased(ImGuiMouseButton_Left),
+                "The old frame did not observe a valid release before resize");
+        const auto notification = [&] {
+            SendMessageW(game.hwnd, WM_DPICHANGED, MAKEWPARAM(144, 144), 0);
+        };
+        if (!buffer_first) notification();
+        const auto next_geometry = adapter.read(input, observed, true);
+        require((next_geometry.generation != 0) == buffer_first, "Geometry and input batch were taken independently");
+        if (buffer_first) notification();
+        gui.draw(ImTextureID_Invalid, false, old_geometry.validity());
+        ImGui::EndFrame();
+        require(gui.settings() == geometry_settings && input.open() && !old_geometry.validity().valid(),
+                "A release from the old presentation changed the configuration");
+        draw(read());
+    }
+
+    constexpr nfs::gui::OutputGeometry offset{{1280, 800}, {{32, 44}, {640, 400}}};
+    const auto draw_offset = [&] {
+        const auto frame = read();
+        adapter.apply(frame, io, gui, nullptr, offset);
+        gui.begin_frame(1.0f / 60.0f, true);
+        gui.draw(ImTextureID_Invalid, false, frame.validity());
+        ImGui::EndFrame();
+    };
+    SendMessageW(game.hwnd, WM_SIZE, SIZE_RESTORED, MAKELPARAM(704, 488));
+    draw_offset();
+    const int mapped_x = 32 + static_cast<int>((left + (right - left) * .75f) * .5f);
+    const int mapped_y = 44 + y / 2;
+    mouse(WM_MOUSEMOVE, mapped_x, mapped_y);
+    draw_offset();
+    mouse(WM_LBUTTONDOWN, mapped_x, mapped_y);
+    draw_offset();
+    require(ImGui::GetActiveID() && io.MouseDown[0], "The client offset moved the native hit target");
+    const auto previous_scale = gui.settings().scale;
+    mouse(WM_LBUTTONUP, 0, mapped_y);
+    draw_offset();
+    require(gui.settings().scale == nfs::setting_limits::scale.min && gui.settings().scale <= previous_scale &&
+            !io.MouseDown[0] && GetCapture() != game.hwnd, "The release outside the presentation did not finish its gesture");
+    mouse(WM_LBUTTONDOWN, 0, mapped_y);
+    draw_offset();
+    require(!io.MouseDown[0] && !ImGui::GetActiveID(), "A press outside the presentation activated ImGui");
+    mouse(WM_LBUTTONUP, 0, mapped_y);
+    draw_offset();
+
+    const auto posted_settings = gui.settings();
+    require(PostMessageW(game.hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(x + 120, y)) &&
+            PostMessageW(game.hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x + 120, y)) &&
+            PostMessageW(game.hwnd, WM_LBUTTONUP, 0, MAKELPARAM(x + 120, y)),
+            "Could not queue an old native gesture");
+    SendMessageW(game.hwnd, WM_SIZE, SIZE_RESTORED, MAKELPARAM(1280, 800));
+    while (PeekMessageW(&posted, game.hwnd, 0, 0, PM_REMOVE)) DispatchMessageW(&posted);
+    for (int i = 0; i < 4; ++i) draw(read());
+    require(gui.settings() == posted_settings && !ImGui::GetActiveID() && !io.MouseDown[0],
+            "Undispatched pre-resize window messages reactivated the slider");
 
     struct Clipboard {
         const decltype(overflow)& reset;
@@ -549,7 +617,7 @@ void overflow_and_late_frame() {
         // A native setter may dispatch window work. This would deadlock under the queue lock.
         state.reset();
     };
-    const auto clipboard_frame = adapter.read(input);
+    const auto clipboard_frame = read();
     {
         const ClipboardCommit gate{clipboard_frame.validity()};
         ImGui::SetClipboardText("accepted");
@@ -576,7 +644,7 @@ void overflow_and_late_frame() {
     key(WM_KEYDOWN, 'S');
     toggle();
     key(WM_KEYDOWN, 'B');
-    const auto retired = adapter.read(input);
+    const auto retired = read();
     input.revoke();
     const WindowOperation detach{1, 2, WindowAction::detach};
     require(input.publish(game.hwnd, detach) && input.dispatch(detach), "Could not queue recovery detach");

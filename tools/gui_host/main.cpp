@@ -60,7 +60,8 @@ struct LaunchOptions {
     VerificationOptions verification;
     TestScene scene{TestScene::night};
     unsigned benchmark_frames{}, recovery_seconds{};
-    bool reset_settings{}, capture_closed{};
+    unsigned benchmark_width{1280}, benchmark_height{800};
+    bool reset_settings{}, capture_closed{}, scaling{};
 };
 
 unsigned measurement_count(std::wstring_view value, unsigned minimum, unsigned maximum, const char* option) {
@@ -89,7 +90,11 @@ LaunchOptions arguments() {
 #endif
     for (int index = 1; index < count; ++index) {
         const std::wstring_view arg(args.get()[index]);
-        if (arg == L"--verify" && index + 1 < count) options.evidence = args.get()[++index];
+        if ((arg == L"--verify" || arg == L"--verify-scaling") && index + 1 < count) {
+            if (!options.evidence.empty()) throw std::runtime_error("Run one verification at a time");
+            options.evidence = args.get()[++index];
+            options.scaling = arg == L"--verify-scaling";
+        }
         else if (arg == L"--capframex" && index + 2 < count) {
             options.capture_log = args.get()[++index];
             const std::wstring_view profile(args.get()[++index]);
@@ -114,8 +119,13 @@ LaunchOptions arguments() {
             options.measurement = args.get()[++index];
             const std::wstring_view quantity(args.get()[++index]);
             if (options.measurement.empty()) throw std::runtime_error("Provide a measurement output directory");
-            if (arg == L"--benchmark") options.benchmark_frames = measurement_count(quantity, 1, 3000, "--benchmark");
-            else options.recovery_seconds = measurement_count(quantity, 5, 1800, "--recovery-soak");
+            if (arg == L"--benchmark") {
+                options.benchmark_frames = measurement_count(quantity, 1, 3000, "--benchmark");
+                if (index + 2 < count && !std::wstring_view(args.get()[index + 1]).starts_with(L"--")) {
+                    options.benchmark_width = measurement_count(args.get()[++index], 435, 8192, "--benchmark width");
+                    options.benchmark_height = measurement_count(args.get()[++index], 320, 8192, "--benchmark height");
+                }
+            } else options.recovery_seconds = measurement_count(quantity, 5, 1800, "--recovery-soak");
         }
         else if (arg == L"--record") options.verification.record = true;
         else if (arg == L"--contrast") options.scene = TestScene::contrast;
@@ -123,8 +133,9 @@ LaunchOptions arguments() {
         else if (arg == L"--no-blur") options.renderer.disable_blur = true;
         else if (arg == L"--reset-settings") options.reset_settings = true;
         else throw std::runtime_error("Use --warp, --no-blur, --contrast, --reset-settings, --verify <directory> "
-                                      "[--record] [--soak <seconds>], --capframex <directory> <closed|material|blur>, "
-                                      "--benchmark <directory> <frames> or --recovery-soak <directory> <seconds>");
+                                      "[--record] [--soak <seconds>], --verify-scaling <directory>, "
+                                      "--capframex <directory> <closed|material|blur>, "
+                                      "--benchmark <directory> <frames> [width height] or --recovery-soak <directory> <seconds>");
     }
     if (!options.evidence.empty() && !options.capture_log.empty()) {
         throw std::runtime_error("--capframex and --verify are separate runs");
@@ -135,6 +146,10 @@ LaunchOptions arguments() {
     }
     if (options.evidence.empty() && (options.verification.record || options.verification.soak_seconds != 0)) {
         throw std::runtime_error("--record and --soak require --verify");
+    }
+    if (options.scaling && (options.verification.record || options.verification.soak_seconds != 0 ||
+                            options.verification.fallback)) {
+        throw std::runtime_error("Use --verify-scaling with the default graphics workload");
     }
     if (!options.measurement.empty() && (!options.evidence.empty() || !options.capture_log.empty() ||
         options.renderer.disable_blur || options.reset_settings || options.scene != TestScene::night)) {
@@ -154,6 +169,11 @@ void measure(Host& host, const LaunchOptions& options, const std::filesystem::pa
            << ", D3D11 debug layer " << diagnostics << '\n';
     SendMessageW(host.window(), WM_SETFOCUS, 0, 0);
     if (timing) {
+        host.set_client_size(options.benchmark_width, options.benchmark_height);
+        host.frame(5.0f, 1.0f / 60.0f);
+        if (host.renderer().width() != options.benchmark_width || host.renderer().height() != options.benchmark_height) {
+            throw std::runtime_error("Benchmark swap chain size differs from the requested size");
+        }
         std::ofstream samples(output / "frames.csv", std::ios::trunc);
         if (!samples) throw std::runtime_error("Could not open benchmark samples");
         benchmark(host, report, options.benchmark_frames, &samples);
@@ -212,7 +232,6 @@ void Host::initialize(const std::filesystem::path& assets, bool verification) {
     if (FAILED(DwmSetWindowAttribute(window_, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark)))) {
         log_.info("Using the system title-bar theme");
     }
-    dpi_scale_ = static_cast<float>(std::max(96u, GetDpiForWindow(window_))) / 96.0f;
     if (verification) set_client_size(1280, 800);
     RECT client{};
     GetClientRect(window_, &client);
@@ -222,7 +241,8 @@ void Host::initialize(const std::filesystem::path& assets, bool verification) {
     init_context();
     init_graphics(queued_width_, queued_height_);
     input_.ready(window_);
-    log_.info(std::format("ImGui {} initialized; display scale {:.2f}; Win32 input ready", IMGUI_VERSION, dpi_scale_));
+    log_.info(std::format("ImGui {} initialized; window DPI {}; Win32 input ready",
+                          IMGUI_VERSION, GetDpiForWindow(window_)));
 }
 
 void Host::init_context() {
@@ -300,8 +320,10 @@ void Host::frame(float scene_time, float fixed_seconds, bool effects) {
     ImGui_ImplDX11_NewFrame();
     ImGui_ImplWin32_NewFrame();
     auto& io = ImGui::GetIO();
+    const gui::Extent geometry{static_cast<float>(renderer_->width()), static_cast<float>(renderer_->height())};
+    io.DisplaySize = {geometry.width, geometry.height};
     if (fixed_seconds > 0) io.DeltaTime = fixed_seconds;
-    gui_.configure(io.DisplaySize, dpi_scale_);
+    gui_.configure_adaptive(geometry);
     gui_.begin_frame(io.DeltaTime, reduced_motion_);
     renderer_->draw_scene(scene_time, scene_);
     const auto rendered = renderer_->draw_gui(gui_, effects);
@@ -434,13 +456,18 @@ LRESULT CALLBACK Host::dispatch(HWND window, UINT message, WPARAM wparam, LPARAM
 
 LRESULT Host::message(UINT message, WPARAM wparam, LPARAM lparam) {
     if (message == WM_SIZE) {
+        const auto width = static_cast<unsigned>(LOWORD(lparam));
+        const auto height = static_cast<unsigned>(HIWORD(lparam));
+        if (platform_ready_ && (width != queued_width_ || height != queued_height_)) {
+            input_.process(window_, WM_CANCELMODE, 0, 0);
+        }
         minimized_ = wparam == SIZE_MINIMIZED;
         if (minimized_) {
             frame_rate_source_.end_session();
         } else {
             if (render_ready_ && !frame_rate_source_.session()) frame_rate_source_.begin_session();
-            queued_width_ = LOWORD(lparam);
-            queued_height_ = HIWORD(lparam);
+            queued_width_ = width;
+            queued_height_ = height;
         }
         return 0;
     }
@@ -455,7 +482,7 @@ LRESULT Host::message(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     }
     if (message == WM_DPICHANGED) {
-        dpi_scale_ = static_cast<float>(HIWORD(wparam)) / 96.0f;
+        if (platform_ready_) input_.process(window_, WM_CANCELMODE, 0, 0);
         if (!fullscreen_ && lparam != 0) {
             const auto& bounds = *reinterpret_cast<const RECT*>(lparam);
             SetWindowPos(window_, nullptr, bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top,
@@ -516,7 +543,9 @@ int WINAPI wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ PWSTR comm
             FrameRateFixture fixture_frames;
             Host host(instance, loaded.settings, options.renderer, log, verifying || measuring ? &fixture_frames : nullptr);
             host.initialize(executable_directory() / L"assets", verifying || measuring);
-            if (verifying) {
+            if (options.scaling) {
+                verify_scaling(host, directory);
+            } else if (verifying) {
                 verify(host, directory, log, options.verification, fixture_frames);
             } else if (measuring) {
                 measure(host, options, directory);

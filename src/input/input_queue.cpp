@@ -32,8 +32,27 @@ bool InputQueue::close_if_current(Generation expected) {
     return true;
 }
 
-bool InputQueue::push(std::span<const Event> packet) {
+void InputQueue::change_geometry_locked(bool keep_open) {
+    const auto previous = generation_.load(std::memory_order_relaxed);
+    reset_locked(previous, keep_open && open(previous), enabled(previous));
+    geometry_.fetch_add(1, std::memory_order_release);
+}
+
+void InputQueue::geometry_changed() {
     const std::scoped_lock lock(mutex_);
+    change_geometry_locked(true);
+}
+
+bool InputQueue::close_for_geometry(GeometryRevision expected, Generation menu) {
+    const std::scoped_lock lock(mutex_);
+    if (geometry() != expected || !open(menu) || !current(menu)) return false;
+    change_geometry_locked(false);
+    return true;
+}
+
+bool InputQueue::push(std::span<const Event> packet, GeometryRevision observed) {
+    const std::scoped_lock lock(mutex_);
+    if (geometry() != observed) return false;
     for (const auto& event : packet) {
         if (event.kind == EventKind::move && count_ && events_[count_ - 1].kind == EventKind::move) {
             events_[count_ - 1] = event;
@@ -49,11 +68,19 @@ bool InputQueue::push(std::span<const Event> packet) {
     return true;
 }
 
-void InputQueue::take(InputBatch& batch) {
+bool InputQueue::take(InputBatch& batch, GeometryRevision observed, bool new_geometry) {
     const std::scoped_lock lock(mutex_);
+    if (geometry() != observed) {
+        batch.generation = 0;
+        batch.count = 0;
+        return false;
+    }
+    if (new_geometry) change_geometry_locked(true);
     batch.count = std::exchange(count_, 0);
     batch.generation = generation_.load(std::memory_order_relaxed);
+    batch.geometry = geometry();
     std::copy_n(events_.begin(), batch.count, batch.events.begin());
+    return true;
 }
 
 } // namespace nfs::input

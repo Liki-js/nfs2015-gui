@@ -108,6 +108,41 @@ void geometry() {
             approximately(effective_scale(2, 1.25f, 1920, 1080), 2.5f) &&
             approximately(effective_scale(2, 1.5f, 1280, 480), 480.0f / 245.0f),
             "DPI and preference were applied incorrectly");
+    struct ScaleCase { Extent size; float automatic; };
+    for (const auto& test : {ScaleCase{{1280, 720}, 0.80f}, {{1280, 1024}, 1024.0f / 1080},
+            {{1920, 1080}, 1.0f}, {{2560, 1440}, 4.0f / 3}, {{3440, 1440}, 4.0f / 3},
+            {{3840, 2160}, 2.0f}, {{5120, 2880}, 8.0f / 3}, {{1024, 768}, 0.80f},
+            {{1279, 799}, 0.80f}}) {
+        require(approximately(adaptive_scale(test.size, 1.0f), test.automatic), "Unexpected automatic scale");
+        float previous = 0.0f;
+        for (const float preference : {0.85f, 0.97f, 1.0f, 1.13f, 1.31f, 1.5f}) {
+            const float scale = adaptive_scale(test.size, preference);
+            require(scale >= previous && scale <= preference * test.automatic + 0.001f &&
+                    674.0f * scale <= test.size.width + 0.001f &&
+                    614.0f * scale <= 0.90f * test.size.height + 0.001f,
+                    "Scale exceeded the available area or moved backward");
+            previous = scale;
+        }
+    }
+    require(approximately(adaptive_scale({1280, 720}, 0.85f), 0.68f) &&
+            approximately(adaptive_scale({1280, 720}, 1.50f), 648.0f / 614.0f) &&
+            approximately(adaptive_scale({435, 320}, 1.0f), 0.64f) &&
+            approximately(adaptive_scale({5120, 2880}, 1.50f), 4.0f),
+            "The reference, fit or compact scale changed");
+    require(adaptive_scale({220, 100}, 1.0f) == 0.0f &&
+            adaptive_scale({0, 800}, 1.0f) == 0.0f &&
+            adaptive_scale({1280, std::numeric_limits<float>::quiet_NaN()}, 1.0f) == 0.0f,
+            "Invalid geometry admitted a layout");
+
+    constexpr OutputGeometry output{{1280, 1024}, {{160, 90}, {1600, 900}}};
+    const auto layout = output.layout();
+    const auto center = output.to_layout({960, 540});
+    const auto frame = output.framebuffer_scale();
+    require(output.contains({160, 90}) && !output.contains({1760, 990}) && !output.contains({159, 90}) &&
+            output.to_layout({160, 90}) == Point{} && approximately(layout.width / layout.height, 16.0f / 9) &&
+            approximately(center.x * frame.x, 640.0f) && approximately(center.y * frame.y, 512.0f) &&
+            output.to_layout({159, 100}).x < 0.0f,
+            "Offset presentation, inverse projection or captured release mapping is wrong");
 }
 
 void settings() {

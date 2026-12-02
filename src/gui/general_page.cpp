@@ -68,7 +68,7 @@ Settings GeneralPage::draw(Widgets& widgets, const Theme& t, const Settings& cur
         if (changed || (scale_edit_ && ImGui::IsItemDeactivatedAfterEdit())) edited.scale = scale;
         scale_edit_.reset();
     }
-    widgets.tooltip("User multiplier. Windows DPI is applied separately.");
+    widgets.tooltip("Adjusts the automatic interface size. Small windows may limit the result.");
     return edited;
 }
 

@@ -30,7 +30,9 @@ public:
     }
     [[nodiscard]] bool open() const { return menu_session() != 0; }
     void request_close(HWND window, input::Generation generation);
-    void take_input(input::InputBatch& batch) { events_.take(batch); }
+    [[nodiscard]] input::GeometryRevision geometry_revision() const noexcept { return events_.geometry(); }
+    void take_input(input::InputBatch& batch, input::GeometryRevision observed, bool replace_geometry);
+    bool close_for_geometry(input::GeometryRevision observed, input::Generation menu);
     [[nodiscard]] bool current(input::Generation generation) const noexcept {
         return events_.current(generation);
     }
@@ -53,17 +55,18 @@ private:
     static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam,
                                         LPARAM lparam, UINT_PTR id, DWORD_PTR ref);
     LRESULT process(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
-    bool process_key(HWND window, UINT message, WPARAM key, LPARAM state);
-    bool process_mouse(HWND window, UINT message, WPARAM wparam, LPARAM position);
-    bool process_raw_input(HWND window, WPARAM source, LPARAM handle, bool interactive);
-    bool process_raw_mouse(HWND window, HANDLE device, const RAWMOUSE& mouse, bool open);
-    void pointer_events(HWND window, input::PointerRoute route, std::optional<input::Event> position,
+    bool process_key(HWND window, UINT message, WPARAM key, LPARAM state, input::GeometryRevision observed);
+    bool process_mouse(HWND window, UINT message, WPARAM wparam, LPARAM position,
+                       input::GeometryRevision observed, bool stale = false);
+    bool process_raw_input(HWND window, WPARAM source, LPARAM handle, bool interactive, input::GeometryRevision observed);
+    bool process_raw_mouse(HWND window, HANDLE device, const RAWMOUSE& mouse, bool open, input::GeometryRevision observed);
+    void pointer_events(HWND window, input::GeometryRevision observed, input::PointerRoute route, std::optional<input::Event> position,
                         std::optional<input::Event> wheel = std::nullopt);
     void release_capture(HWND window);
     void refresh_raw_devices(HWND window);
     void remember_unobserved_keys(HWND window);
     void start_mouse(HWND window);
-    void toggle(HWND window);
+    void toggle(HWND window, input::GeometryRevision observed);
     void close_menu(HWND window);
     void finish_close(HWND window);
     void cancel_interaction(HWND window);
@@ -72,13 +75,19 @@ private:
     void handle_operation(HWND window, WPARAM action, LPARAM id);
     void detach(HWND window, std::optional<WindowOperation> operation = std::nullopt);
     void pass_through(HWND window);
-    void push(HWND window, std::span<const input::Event> packet);
-    void push(HWND window, input::Event event) { push(window, std::span{&event, 1}); }
+    [[nodiscard]] input::GeometryRevision observe_geometry(HWND window);
+    [[nodiscard]] bool stale_pointer(DWORD message_time) const noexcept;
+    void notify_geometry();
+    void push(HWND window, input::GeometryRevision observed, std::span<const input::Event> packet);
+    void push(HWND window, input::GeometryRevision observed, input::Event event) {
+        push(window, observed, std::span{&event, 1});
+    }
 
     static std::atomic<WindowInput*> pending_;
     static std::atomic<WindowInput*> mouse_owner_;
     static constexpr UINT_PTR subclass_id = 1;
     static constexpr WPARAM close_message = 3;
+    static constexpr WPARAM geometry_message = 4;
 
     const UINT attach_message_;
     const WPARAM menu_key_;
@@ -97,6 +106,8 @@ private:
 
     // Owned by the game window's thread.
     input::InputRouter router_;
+    input::GeometryRevision window_geometry_{};
+    ULONGLONG window_geometry_time_{};
     std::array<BYTE, 256> held_at_open_{};
     std::array<BYTE, 256> unobserved_keys_{};
     bool owns_capture_{};

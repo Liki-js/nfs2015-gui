@@ -1,6 +1,7 @@
 #pragma once
 
 #include "color.hpp"
+#include "geometry.hpp"
 
 #include <imgui.h>
 
@@ -11,7 +12,7 @@ namespace nfs { class Log; }
 namespace nfs::gui {
 
 struct Metrics {
-    float width{646}, height{614}, margin{14}, radius{12}, border{1};
+    float width{panel_width}, height{panel_height}, margin{panel_margin}, radius{12}, border{1};
     float header{50}, header_x{15}, header_y{9}, nav_row{32}, nav_pad{11}, nav_icon{10};
     float sidebar{148}, sidebar_top{14}, sidebar_footer{51};
     float pad{22}, content_top{16}, scrollbar_inset{4}, scrollbar{7};

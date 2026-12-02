@@ -35,6 +35,13 @@ public:
 
 private:
     using Clock = std::chrono::steady_clock;
+    struct Presentation {
+        gui::OutputGeometry geometry;
+        gui::Extent client;
+        input::GeometryRevision revision;
+        float scale;
+        bool modern_chain;
+    };
     void init_renderer();
     void queue_save();
     void report_menu();
@@ -58,6 +65,7 @@ private:
     std::unique_ptr<dx11::FrameGui> pass_;
 
     Clock::time_point previous_frame_{};
+    std::optional<Presentation> presentation_;
     UINT width_{}, height_{};
     DXGI_FORMAT format_{DXGI_FORMAT_UNKNOWN};
     std::uint64_t frames_{}, blurred_{};

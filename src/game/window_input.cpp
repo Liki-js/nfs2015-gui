@@ -166,6 +166,39 @@ void WindowInput::wants_text(input::Generation generation, bool value) {
     }));
 }
 
+void WindowInput::take_input(input::InputBatch& batch, input::GeometryRevision observed, bool replace_geometry) {
+    if (events_.take(batch, observed, replace_geometry) && replace_geometry) notify_geometry();
+}
+
+bool WindowInput::close_for_geometry(input::GeometryRevision observed, input::Generation menu) {
+    if (!events_.close_for_geometry(observed, menu)) return false;
+    notify_geometry();
+    return true;
+}
+
+void WindowInput::notify_geometry() {
+    const auto window = window_.load(std::memory_order_acquire);
+    if (window) PostMessageW(window, attach_message_, geometry_message, 0);
+}
+
+input::GeometryRevision WindowInput::observe_geometry(HWND window) {
+    const auto revision = geometry_revision();
+    if (window_geometry_ != revision) {
+        window_geometry_ = revision;
+        window_geometry_time_ = GetTickCount64();
+        if (open()) cancel_interaction(window);
+        else finish_close(window);
+    }
+    return revision;
+}
+
+bool WindowInput::stale_pointer(DWORD message_time) const noexcept {
+    // MSG.time and GetTickCount64 share the system tick clock. Suppress the
+    // transition tick too, since its message ordering cannot be recovered.
+    return window_geometry_time_ != 0 && GetTickCount64() - window_geometry_time_ < (1ull << 31) &&
+        static_cast<LONG>(message_time - static_cast<DWORD>(window_geometry_time_)) <= 0;
+}
+
 LRESULT CALLBACK WindowInput::attach_hook(int code, WPARAM wparam, LPARAM lparam) {
     auto* input = pending_.load(std::memory_order_acquire);
     if (code == HC_ACTION && input) {
@@ -271,15 +304,20 @@ void WindowInput::pass_through(HWND window) {
 }
 
 LRESULT WindowInput::process(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+    if (message == WM_SIZE || message == WM_DPICHANGED || message == WM_DISPLAYCHANGE) {
+        events_.geometry_changed();
+    }
+    const auto geometry = observe_geometry(window);
     if (message == attach_message_) {
-        if (wparam != close_message) handle_operation(window, wparam, lparam);
-        else if (events_.close_if_current(static_cast<input::Generation>(lparam))) finish_close(window);
+        if (wparam == close_message) {
+            if (events_.close_if_current(static_cast<input::Generation>(lparam))) finish_close(window);
+        } else if (wparam != geometry_message) handle_operation(window, wparam, lparam);
         return 0;
     }
 
     if (!enabled()) {
         pass_through(window);
-        if (message == WM_INPUT) process_raw_input(window, wparam, lparam, false);
+        if (message == WM_INPUT) process_raw_input(window, wparam, lparam, false, geometry);
         if ((message == WM_KEYDOWN || message == WM_KEYUP || message == WM_SYSKEYDOWN || message == WM_SYSKEYUP) &&
             wparam < 256) {
             router_.legacy_key({.slot=key_slot(wparam, lparam), .down=message == WM_KEYDOWN || message == WM_SYSKEYDOWN},
@@ -293,7 +331,7 @@ LRESULT WindowInput::process(HWND window, UINT message, WPARAM wparam, LPARAM lp
             refresh_raw_devices(window);
             remember_unobserved_keys(window);
         } else {
-            process_mouse(window, message, wparam, lparam);
+            process_mouse(window, message, wparam, lparam, geometry);
         }
         return DefSubclassProc(window, message, wparam, lparam);
     }
@@ -307,7 +345,7 @@ LRESULT WindowInput::process(HWND window, UINT message, WPARAM wparam, LPARAM lp
     switch (message) {
     case WM_SETFOCUS: {
         focused_ = true;
-        push(window, {.kind=Kind::focus, .pressed=true});
+        push(window, geometry, {.kind=Kind::focus, .pressed=true});
         const LRESULT result = DefSubclassProc(window, message, wparam, lparam);
         refresh_raw_devices(window);
         remember_unobserved_keys(window);
@@ -319,7 +357,7 @@ LRESULT WindowInput::process(HWND window, UINT message, WPARAM wparam, LPARAM lp
         router_.lose_focus();
         unobserved_keys_.fill(0);
         raw_mouse_ = raw_keyboard_ = false;
-        push(window, {Kind::focus});
+        push(window, geometry, {Kind::focus});
         break;
     case WM_SIZE:
         if (wparam == SIZE_MINIMIZED) {
@@ -337,7 +375,7 @@ LRESULT WindowInput::process(HWND window, UINT message, WPARAM wparam, LPARAM lp
         }
         break;
     case WM_KEYDOWN: case WM_KEYUP: case WM_SYSKEYDOWN: case WM_SYSKEYUP:
-        if (process_key(window, message, wparam, lparam)) return 0;
+        if (process_key(window, message, wparam, lparam, geometry)) return 0;
         break;
     case WM_CHAR: case WM_IME_CHAR:
         if (open() && wparam > 0 && wparam <= 0xffff) {
@@ -345,7 +383,7 @@ LRESULT WindowInput::process(HWND window, UINT message, WPARAM wparam, LPARAM lp
             // was cancelled. IME text need not have an originating scan code.
             const auto key = message == WM_CHAR ? MapVirtualKeyW((lparam >> 16) & 0xff, MAPVK_VSC_TO_VK) : 0;
             if (!key || !router_.cancelled_key(key_slot(key, lparam))) {
-                push(window, {Kind::text, static_cast<unsigned>(wparam)});
+                push(window, geometry, {Kind::text, static_cast<unsigned>(wparam)});
             }
             if (enabled()) return 0;
         }
@@ -353,12 +391,12 @@ LRESULT WindowInput::process(HWND window, UINT message, WPARAM wparam, LPARAM lp
     case WM_INPUT:
         // RIM_INPUT cleanup belongs to dispatch of this message. Doing it in
         // WH_GETMESSAGE can interfere with neighboring raw keyboard messages.
-        if (process_raw_input(window, wparam, lparam, true)) {
+        if (process_raw_input(window, wparam, lparam, true, geometry)) {
             return DefWindowProcW(window, message, wparam, lparam);
         }
         break;
     default:
-        if (process_mouse(window, message, wparam, lparam)) {
+        if (process_mouse(window, message, wparam, lparam, geometry)) {
             return message >= WM_XBUTTONDOWN && message <= WM_XBUTTONDBLCLK ? TRUE : 0;
         }
         break;
@@ -366,7 +404,7 @@ LRESULT WindowInput::process(HWND window, UINT message, WPARAM wparam, LPARAM lp
     return DefSubclassProc(window, message, wparam, lparam);
 }
 
-bool WindowInput::process_key(HWND window, UINT message, WPARAM key, LPARAM state) {
+bool WindowInput::process_key(HWND window, UINT message, WPARAM key, LPARAM state, input::GeometryRevision geometry) {
     if (key >= 256) return false;
     const auto generation = menu_session();
     const bool system = key == VK_MENU || (state & alt_context) != 0;
@@ -379,14 +417,14 @@ bool WindowInput::process_key(HWND window, UINT message, WPARAM key, LPARAM stat
     };
     const auto route = router_.legacy_key(event, generation != 0, enabled());
     switch (route.action) {
-    case input::KeyAction::toggle: toggle(window); break;
-    case input::KeyAction::center: push(window, {Kind::center}); break;
+    case input::KeyAction::toggle: toggle(window, geometry); break;
+    case input::KeyAction::center: push(window, geometry, {Kind::center}); break;
     case input::KeyAction::menu:
-        push(window, {.kind=Kind::key, .value=static_cast<unsigned>(key), .modifiers=gui_modifiers(),
+        push(window, geometry, {.kind=Kind::key, .value=static_cast<unsigned>(key), .modifiers=gui_modifiers(),
                       .pressed=down, .key_flags=static_cast<std::uint32_t>(state)});
         break;
     case input::KeyAction::none:
-        if (generation && is_modifier(key)) push(window, {.kind=Kind::key, .modifiers=gui_modifiers()});
+        if (generation && is_modifier(key)) push(window, geometry, {.kind=Kind::key, .modifiers=gui_modifiers()});
         break;
     }
     if (enabled()) return route.consume;
@@ -405,16 +443,18 @@ unsigned WindowInput::gui_modifiers() const {
     return result;
 }
 
-bool WindowInput::process_mouse(HWND window, UINT message, WPARAM wparam, LPARAM position) {
+bool WindowInput::process_mouse(HWND window, UINT message, WPARAM wparam, LPARAM position,
+                               input::GeometryRevision geometry, bool stale) {
     const bool overlay = open();
     if (message == WM_MOUSEMOVE) {
-        if (overlay) push(window, pointer_position(position));
+        if (overlay && !stale) push(window, geometry, pointer_position(position));
         return overlay && enabled();
     }
     if (message == WM_MOUSEWHEEL || message == WM_MOUSEHWHEEL) {
         if (!overlay) return false;
+        if (stale) return enabled();
         const float delta = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA;
-        pointer_events(window, {}, client_position(window, {GET_X_LPARAM(position), GET_Y_LPARAM(position)}),
+        pointer_events(window, geometry, {}, client_position(window, {GET_X_LPARAM(position), GET_Y_LPARAM(position)}),
             Event{.kind=Kind::wheel, .x=message == WM_MOUSEHWHEEL ? -delta : 0.0f,
                   .y=message == WM_MOUSEWHEEL ? delta : 0.0f});
         return enabled();
@@ -426,7 +466,7 @@ bool WindowInput::process_mouse(HWND window, UINT message, WPARAM wparam, LPARAM
     const unsigned bit = 1u << index;
     const input::PointerPacket packet{.down=down ? bit : 0u, .up=down ? 0u : bit};
     const auto route = router_.pointer(packet, overlay);
-    if (overlay && route.consume) pointer_events(window, route, pointer_position(position));
+    if (overlay && route.consume && !stale) pointer_events(window, geometry, route, pointer_position(position));
     if (enabled()) return route.consume;
     if (routing_) {
         pass_through(window);
@@ -435,7 +475,8 @@ bool WindowInput::process_mouse(HWND window, UINT message, WPARAM wparam, LPARAM
     return false;
 }
 
-void WindowInput::pointer_events(HWND window, input::PointerRoute route, std::optional<Event> position,
+void WindowInput::pointer_events(HWND window, input::GeometryRevision geometry,
+                                 input::PointerRoute route, std::optional<Event> position,
                                  std::optional<Event> wheel) {
     std::array<Event, 2 + 2 * input::mouse_button_count> packet;
     std::size_t count = 0;
@@ -447,7 +488,7 @@ void WindowInput::pointer_events(HWND window, input::PointerRoute route, std::op
     }
     if (wheel) packet[count++] = *wheel;
     if (route.menu_down || route.menu_up) native_buttons_.store(true, std::memory_order_relaxed);
-    push(window, std::span{packet.data(), count});
+    push(window, geometry, std::span{packet.data(), count});
 
     // The packet may have overflowed and cancelled the just-routed press.
     if (route.menu_down || route.menu_up) {
@@ -509,9 +550,11 @@ LRESULT CALLBACK WindowInput::mouse_hook(int code, WPARAM wparam, LPARAM lparam)
         auto& message = *reinterpret_cast<MSG*>(lparam);
         const HWND window = input->window_.load(std::memory_order_acquire);
         if (window && message.hwnd == window) {
+            const auto geometry = input->observe_geometry(window);
             if (!input->enabled()) {
                 input->pass_through(window);
-            } else if (input->process_mouse(window, message.message, message.wParam, message.lParam)) {
+            } else if (input->process_mouse(window, message.message, message.wParam, message.lParam, geometry,
+                                            input->stale_pointer(message.time))) {
                 message.message = WM_NULL;
                 message.wParam = 0;
                 message.lParam = 0;
@@ -521,7 +564,8 @@ LRESULT CALLBACK WindowInput::mouse_hook(int code, WPARAM wparam, LPARAM lparam)
     return CallNextHookEx(nullptr, code, wparam, lparam);
 }
 
-bool WindowInput::process_raw_input(HWND window, WPARAM source, LPARAM handle, bool interactive) {
+bool WindowInput::process_raw_input(HWND window, WPARAM source, LPARAM handle, bool interactive,
+                                    input::GeometryRevision geometry) {
     const bool overlay = interactive && open();
     if ((!raw_keyboard_ && !raw_mouse_) ||
         GET_RAWINPUT_CODE_WPARAM(source) != RIM_INPUT) return false;
@@ -555,10 +599,11 @@ bool WindowInput::process_raw_input(HWND window, WPARAM source, LPARAM handle, b
     }
     return raw.header.dwType == RIM_TYPEMOUSE && raw_mouse_ &&
         bytes >= offsetof(RAWINPUT, data) + sizeof(RAWMOUSE) &&
-        process_raw_mouse(window, raw.header.hDevice, raw.data.mouse, overlay);
+        process_raw_mouse(window, raw.header.hDevice, raw.data.mouse, overlay, geometry);
 }
 
-bool WindowInput::process_raw_mouse(HWND window, HANDLE device, const RAWMOUSE& mouse, bool overlay) {
+bool WindowInput::process_raw_mouse(HWND window, HANDLE device, const RAWMOUSE& mouse, bool overlay,
+                                    input::GeometryRevision geometry) {
     input::PointerPacket packet{.device=reinterpret_cast<std::uintptr_t>(device), .raw=true};
     if (mouse.usButtonFlags) {
         for (unsigned index = 0; index < input::mouse_button_count; ++index) {
@@ -567,7 +612,7 @@ bool WindowInput::process_raw_mouse(HWND window, HANDLE device, const RAWMOUSE& 
         }
     }
     const auto route = router_.pointer(packet, overlay);
-    if (overlay && (route.consume || route.menu_up)) {
+    if (overlay && (route.consume || route.menu_up) && !stale_pointer(static_cast<DWORD>(GetMessageTime()))) {
         std::optional<Event> wheel;
         if (route.consume && (mouse.usButtonFlags & (RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL))) {
             const float delta = static_cast<float>(static_cast<SHORT>(mouse.usButtonData)) / WHEEL_DELTA;
@@ -575,7 +620,8 @@ bool WindowInput::process_raw_mouse(HWND window, HANDLE device, const RAWMOUSE& 
                           .y=mouse.usButtonFlags & RI_MOUSE_WHEEL ? delta : 0.0f};
         }
         const DWORD position = GetMessagePos();
-        pointer_events(window, route, client_position(window, {GET_X_LPARAM(position), GET_Y_LPARAM(position)}), wheel);
+        pointer_events(window, geometry, route,
+                       client_position(window, {GET_X_LPARAM(position), GET_Y_LPARAM(position)}), wheel);
     }
     if (enabled()) return route.consume;
     if (routing_) {
@@ -585,7 +631,7 @@ bool WindowInput::process_raw_mouse(HWND window, HANDLE device, const RAWMOUSE& 
     return false;
 }
 
-void WindowInput::toggle(HWND window) {
+void WindowInput::toggle(HWND window, input::GeometryRevision geometry) {
     if (open()) {
         close_menu(window);
         return;
@@ -596,10 +642,10 @@ void WindowInput::toggle(HWND window) {
         pass_through(window);
         return;
     }
-    push(window, {.kind=Kind::focus, .pressed=true});
+    push(window, geometry, {.kind=Kind::focus, .pressed=true});
     POINT point{};
     if (GetCursorPos(&point)) {
-        if (const auto position = client_position(window, point)) push(window, *position);
+        if (const auto position = client_position(window, point)) push(window, geometry, *position);
     }
 }
 
@@ -622,8 +668,8 @@ void WindowInput::cancel_interaction(HWND window) {
     release_capture(window);
 }
 
-void WindowInput::push(HWND window, std::span<const Event> packet) {
-    if (!events_.push(packet)) cancel_interaction(window);
+void WindowInput::push(HWND window, input::GeometryRevision geometry, std::span<const Event> packet) {
+    if (!events_.push(packet, geometry) && observe_geometry(window) == geometry) cancel_interaction(window);
 }
 
 } // namespace nfs::game

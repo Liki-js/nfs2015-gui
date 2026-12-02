@@ -77,13 +77,13 @@ private:
     std::optional<unsigned> retired_device_objects_;
     WINDOWPLACEMENT placement_{};
     unsigned queued_width_{}, queued_height_{};
-    float dpi_scale_{1.0f};
     bool platform_ready_{}, render_ready_{}, verification_{}, reduced_motion_{};
     bool closed_{}, minimized_{}, fullscreen_{}, display_change_{};
 };
 
 void verify(Host& host, const std::filesystem::path& evidence, Log& log, VerificationOptions options,
             FrameRateFixture& frame_rate_source);
+void verify_scaling(Host& host, const std::filesystem::path& evidence);
 void benchmark(Host& host, std::ostream& output, unsigned frames = 48, std::ostream* samples = nullptr);
 void soak(Host& host, unsigned seconds, std::ostream& output, unsigned recovery_interval = 0);
 

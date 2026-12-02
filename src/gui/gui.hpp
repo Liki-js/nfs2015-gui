@@ -16,6 +16,8 @@ public:
     // Apply a full configuration between frames on the UI thread. Invalid input has no effect.
     [[nodiscard]] bool apply_settings(const Settings& settings);
     void init(const std::filesystem::path& fonts, Log& log);
+    void configure_adaptive(Extent layout);
+    // Compatibility path for the archived External Overlay.
     void configure(ImVec2 display_size, float dpi_scale);
     // Starts the ImGui frame after the caller has fed input and prepared its renderer.
     void begin_frame(float seconds, bool reduced_motion);
@@ -44,6 +46,7 @@ private:
     };
 
     [[nodiscard]] bool commit_settings(const Settings& settings);
+    void configure_layout(ImVec2 display_size, float scale);
     void set_panel_position(float x, float y, InputValidity input, bool recenter = false);
     void draw_chrome(ImVec2 min, ImVec2 max, ImTextureID blurred_scene, bool effects) const;
     void draw_general(Widgets& widgets, InputValidity input);
@@ -60,7 +63,8 @@ private:
     HueClock accent_clock_;
     WidgetObserver observer_;
     ImGuiID content_scrollbar_{};
-    float content_scroll_y_{};
+    float content_scroll_units_{};
+    float layout_scale_{1.0f};
     unsigned scroll_restore_layouts_{};
     ImVec2 display_size_{};
     std::optional<Drag> drag_;

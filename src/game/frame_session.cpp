@@ -2,10 +2,11 @@
 #include "settings_storage.hpp"
 
 #include "log.hpp"
+#include "window_coordinates.hpp"
 #include "window_input.hpp"
 
 #include <imgui_impl_dx11.h>
-#include <imgui_impl_win32.h>
+#include <dxgi1_3.h>
 
 #include <algorithm>
 #include <format>
@@ -41,6 +42,77 @@ private:
 bool uses_sdr_target(const D3D11_TEXTURE2D_DESC& target) {
     return target.SampleDesc.Count == 1 && target.ArraySize == 1 && target.MipLevels == 1 &&
         (target.Format == DXGI_FORMAT_R8G8B8A8_UNORM || target.Format == DXGI_FORMAT_B8G8R8A8_UNORM);
+}
+
+// The HWND client and fullscreen DesktopCoordinates are in the desktop
+// source space. Scaling by the monitor/driver after that space affects both
+// the frame and the system pointer.
+struct SwapChainOutput {
+    gui::OutputGeometry geometry;
+    DXGI_SWAP_EFFECT swap_effect;
+    bool fullscreen;
+    bool modern_chain;
+};
+
+std::optional<SwapChainOutput> sample_output(IDXGISwapChain& chain, HWND window, const RECT& client,
+                                            gui::Extent buffer) {
+    DXGI_SWAP_CHAIN_DESC desc{};
+    BOOL fullscreen{};
+    if (FAILED(chain.GetDesc(&desc)) || desc.OutputWindow != window ||
+        FAILED(chain.GetFullscreenState(&fullscreen, nullptr)) ||
+        (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_LAYOUTRTL) != 0) return std::nullopt;
+    const gui::Extent client_size{static_cast<float>(client.right), static_cast<float>(client.bottom)};
+    auto output_size = client_size;
+    gui::Point origin{};
+    const bool legacy = desc.SwapEffect == DXGI_SWAP_EFFECT_DISCARD || desc.SwapEffect == DXGI_SWAP_EFFECT_SEQUENTIAL;
+    if (!legacy) {
+        dx11::ComPtr<IDXGISwapChain2> modern;
+        DXGI_SWAP_CHAIN_DESC1 info{};
+        DXGI_MODE_ROTATION rotation{};
+        UINT source_width{}, source_height{};
+        if (FAILED(chain.QueryInterface(IID_PPV_ARGS(&modern))) || FAILED(modern->GetDesc1(&info)) ||
+            FAILED(modern->GetRotation(&rotation)) || rotation != DXGI_MODE_ROTATION_IDENTITY ||
+            FAILED(modern->GetSourceSize(&source_width, &source_height)) ||
+            source_width != static_cast<UINT>(buffer.width) || source_height != static_cast<UINT>(buffer.height)) {
+            return std::nullopt;
+        }
+        if (!fullscreen && info.Scaling == DXGI_SCALING_NONE) {
+            if (buffer.width > client_size.width || buffer.height > client_size.height) return std::nullopt;
+            output_size = buffer;
+        } else if (info.Scaling != DXGI_SCALING_STRETCH) {
+            return std::nullopt;
+        }
+    }
+
+    if (fullscreen) {
+        dx11::ComPtr<IDXGIOutput> output;
+        DXGI_OUTPUT_DESC monitor{};
+        POINT first{}, last{client.right, client.bottom};
+        if (FAILED(chain.GetFullscreenState(&fullscreen, &output)) || !fullscreen || !output ||
+            FAILED(output->GetDesc(&monitor)) || !monitor.AttachedToDesktop) return std::nullopt;
+        const WindowCoordinates coordinates{window};
+        if (!coordinates.valid() || !ClientToScreen(window, &first) || !ClientToScreen(window, &last)) {
+            return std::nullopt;
+        }
+        const auto& bounds = monitor.DesktopCoordinates;
+        if (first.x != bounds.left || first.y != bounds.top || last.x != bounds.right || last.y != bounds.bottom) {
+            return std::nullopt;
+        }
+        if (buffer != client_size) {
+            if (desc.BufferDesc.Scaling == DXGI_MODE_SCALING_CENTERED &&
+                buffer.width <= client_size.width && buffer.height <= client_size.height) {
+                origin = {std::floor((client_size.width - buffer.width) * 0.5f),
+                          std::floor((client_size.height - buffer.height) * 0.5f)};
+                output_size = buffer;
+            } else if (desc.BufferDesc.Scaling != DXGI_MODE_SCALING_STRETCHED) {
+                return std::nullopt;
+            }
+        }
+    }
+
+    // Bitblt HWND chains fill the client. In exclusive mode the active output
+    // and DXGI mode scaling determine where the full buffer is presented.
+    return SwapChainOutput{{buffer, {origin, output_size}}, desc.SwapEffect, fullscreen != FALSE, !legacy};
 }
 
 } // namespace
@@ -143,6 +215,7 @@ void FrameSession::release_device() noexcept {
     immediate_.Reset();
     device_.Reset();
     width_ = height_ = 0;
+    presentation_.reset();
     format_ = DXGI_FORMAT_UNKNOWN;
     previous_frame_ = {};
     frames_ = blurred_ = 0;
@@ -151,9 +224,15 @@ void FrameSession::release_device() noexcept {
 }
 
 void FrameSession::render(IDXGISwapChain& chain, HWND window, WindowInput& input) {
-    if (!input.open() && !active()) return;
+    const auto menu = input.menu_session();
+    if (!menu && !active()) return;
+    const auto revision = input.geometry_revision();
     RECT client{};
-    if (IsIconic(window) || !GetClientRect(window, &client) || client.right <= 0 || client.bottom <= 0) return;
+    {
+        const WindowCoordinates coordinates{window};
+        if (!coordinates.valid() || IsIconic(window) || !GetClientRect(window, &client) ||
+            client.right <= 0 || client.bottom <= 0) return;
+    }
 
     const auto started = Clock::now();
     dx11::ComPtr<ID3D11Texture2D> buffer;
@@ -164,6 +243,46 @@ void FrameSession::render(IDXGISwapChain& chain, HWND window, WindowInput& input
         throw std::runtime_error(std::format("Unsupported D3D11 back buffer format={} samples={}",
             static_cast<unsigned>(desc.Format), desc.SampleDesc.Count));
     }
+
+    const gui::Extent buffer_size{static_cast<float>(desc.Width), static_cast<float>(desc.Height)};
+    const gui::Extent client_size{static_cast<float>(client.right), static_cast<float>(client.bottom)};
+    const bool inspect = !presentation_ || presentation_->revision != revision ||
+        presentation_->geometry.buffer != buffer_size || presentation_->client != client_size;
+    // Flip chains can change the source rectangle or rotation without resizing
+    // the buffer or producing a window notification.
+    const auto sampled = (inspect || presentation_->modern_chain)
+        ? sample_output(chain, window, client, buffer_size) : std::nullopt;
+    const auto output = sampled ? std::optional{sampled->geometry} :
+        (!inspect && !presentation_->modern_chain ? std::optional{presentation_->geometry} : std::nullopt);
+    const auto layout = output ? output->layout() : gui::Extent{};
+    const float scale = gui::adaptive_scale(layout, gui_.settings().scale);
+    if (scale == 0.0f) {
+        if (input.close_for_geometry(revision, menu)) {
+            log_.warn("GUI input released: could not establish a usable swap chain output");
+        } else if (input.open()) {
+            return; // A newer menu or geometry owns the next frame.
+        }
+        if (gui_.visible()) queue_save();
+        gui_.hide_immediately();
+        pass_->reset_surfaces();
+        presentation_.reset();
+        previous_frame_ = {};
+        report_menu();
+        return;
+    }
+
+    const bool changed = !presentation_ || presentation_->geometry != *output;
+    const bool reflow = changed || presentation_->scale != scale;
+    const auto input_frame = imgui_input_.read(input, revision, reflow);
+    if (input_frame.generation == 0) return; // Windows changed geometry during the sample.
+    if (sampled && (inspect || changed)) {
+        log_.info(std::format("GUI output pos={},{} size={}x{} client={}x{} buffer={}x{} dpi={} fullscreen={} effect={}",
+            output->output.origin.x, output->output.origin.y,
+            output->output.size.width, output->output.size.height, client.right, client.bottom, desc.Width, desc.Height,
+            GetDpiForWindow(window), sampled->fullscreen, static_cast<unsigned>(sampled->swap_effect)));
+    }
+    presentation_ = Presentation{*output, client_size, input_frame.geometry, scale, sampled && sampled->modern_chain};
+    const auto pixel_scale = output->framebuffer_scale();
 
     if (width_ != desc.Width || height_ != desc.Height || format_ != desc.Format) {
         pass_->reset_surfaces();
@@ -178,20 +297,20 @@ void FrameSession::render(IDXGISwapChain& chain, HWND window, WindowInput& input
 
     const ImGuiScope current{imgui_};
     auto& io = ImGui::GetIO();
-    io.DisplaySize = {static_cast<float>(desc.Width), static_cast<float>(desc.Height)};
+    io.DisplaySize = {layout.width, layout.height};
+    io.DisplayFramebufferScale = {pixel_scale.x, pixel_scale.y};
     io.DeltaTime = previous_frame_ == Clock::time_point{} ? 1.0f / 60.0f :
         std::clamp(std::chrono::duration<float>(started - previous_frame_).count(), 0.0001f, 0.1f);
     previous_frame_ = started;
 
-    const auto input_frame = imgui_input_.read(input);
     const auto validity = input_frame.validity();
     const ClipboardCommit clipboard{validity};
-    imgui_input_.apply(input_frame, io, gui_, window, client);
+    imgui_input_.apply(input_frame, io, gui_, window, *output);
     const bool open = input.open();
     if (!open && gui_.visible()) queue_save();
     gui_.set_visible(open);
     gui_.set_frame_rate(frame_rate_.read(started));
-    gui_.configure(io.DisplaySize, ImGui_ImplWin32_GetDpiScaleForHwnd(window));
+    gui_.configure_adaptive(layout);
     if (multithread_ && !multithread_->GetMultithreadProtected()) {
         throw std::runtime_error("The game's immediate context is no longer protected");
     }

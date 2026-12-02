@@ -1,6 +1,7 @@
 #include "imgui_input_adapter.hpp"
 
 #include "gui.hpp"
+#include "window_coordinates.hpp"
 #include "window_input.hpp"
 
 #include <algorithm>
@@ -53,9 +54,9 @@ bool InputFrame::open() const {
     return input::InputQueue::open(generation) && source.current(generation);
 }
 
-InputFrame ImGuiInputAdapter::read(WindowInput& source) {
-    source.take_input(batch_);
-    return {source, batch_.generation};
+InputFrame ImGuiInputAdapter::read(WindowInput& source, input::GeometryRevision observed, bool new_geometry) {
+    source.take_input(batch_, observed, new_geometry);
+    return {source, batch_.generation, batch_.geometry};
 }
 
 void ImGuiInputAdapter::cancel(ImGuiIO& io, gui::Gui& gui) {
@@ -65,10 +66,12 @@ void ImGuiInputAdapter::cancel(ImGuiIO& io, gui::Gui& gui) {
     io.MouseDrawCursor = false;
     gui.cancel_input();
     sampling_mouse_ = false;
-    sampled_buttons_ = previously_held_ = 0;
+    pointer_in_output_ = false;
+    sampled_buttons_ = previously_held_ = native_held_ = 0;
 }
 
-void ImGuiInputAdapter::apply(const InputFrame& frame, ImGuiIO& io, gui::Gui& gui, HWND window, const RECT& client) {
+void ImGuiInputAdapter::apply(const InputFrame& frame, ImGuiIO& io, gui::Gui& gui, HWND window,
+                             const gui::OutputGeometry& geometry) {
     if (frame.generation != batch_.generation || !frame.source.current(frame.generation)) {
         cancel(io, gui);
         return;
@@ -78,22 +81,34 @@ void ImGuiInputAdapter::apply(const InputFrame& frame, ImGuiIO& io, gui::Gui& gu
         applied_generation_ = frame.generation;
     }
 
-    const float scale_x = io.DisplaySize.x / static_cast<float>(client.right);
-    const float scale_y = io.DisplaySize.y / static_cast<float>(client.bottom);
     bool native_pointer_action = false;
     using enum input::EventKind;
     for (std::size_t i = 0; i < batch_.count; ++i) {
         const auto& event = batch_.events[i];
         switch (event.kind) {
         case focus: io.AddFocusEvent(event.pressed); break;
-        case move: io.AddMousePosEvent(event.x * scale_x, event.y * scale_y); break;
-        case button:
-            sampled_buttons_ &= ~(1u << event.value);
-            io.AddMouseButtonEvent(static_cast<int>(event.value), event.pressed);
+        case move: {
+            const gui::Point client{event.x, event.y};
+            pointer_in_output_ = geometry.contains(client);
+            const auto mapped = geometry.to_layout(client);
+            if (pointer_in_output_ || native_held_ || sampled_buttons_) io.AddMousePosEvent(mapped.x, mapped.y);
+            else io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+            break;
+        }
+        case button: {
+            const unsigned bit = 1u << event.value;
+            const bool had_down = ((sampled_buttons_ | native_held_) & bit) != 0;
+            sampled_buttons_ &= ~bit;
+            native_held_ &= ~bit;
+            if ((event.pressed && pointer_in_output_) || had_down) {
+                if (event.pressed) native_held_ |= bit;
+                io.AddMouseButtonEvent(static_cast<int>(event.value), event.pressed);
+            }
             native_pointer_action = true;
             break;
+        }
         case wheel:
-            io.AddMouseWheelEvent(event.x, event.y);
+            if (pointer_in_output_) io.AddMouseWheelEvent(event.x, event.y);
             native_pointer_action = true;
             break;
         case key: {
@@ -113,28 +128,38 @@ void ImGuiInputAdapter::apply(const InputFrame& frame, ImGuiIO& io, gui::Gui& gu
     io.MouseDrawCursor = false;
     if (window && frame.open() && GetForegroundWindow() == window) {
         // Native clicks and wheel events retain their own positions.
-        sample_mouse(io, window, client, scale_x, scale_y, !native_pointer_action, frame.source.native_buttons());
+        sample_mouse(io, window, geometry, !native_pointer_action, frame.source.native_buttons());
     }
     if (!frame.source.current(frame.generation)) cancel(io, gui);
 }
 
-void ImGuiInputAdapter::sample_mouse(ImGuiIO& io, HWND window, const RECT& client, float scale_x, float scale_y,
+void ImGuiInputAdapter::sample_mouse(ImGuiIO& io, HWND window, const gui::OutputGeometry& geometry,
                                     bool sample_position, bool native_buttons) {
     POINT screen{};
-    if (!GetCursorPos(&screen)) return;
-    POINT point = screen;
-    if (!ScreenToClient(window, &point)) return;
-    const HWND hit = PtInRect(&client, point) ? WindowFromPoint(screen) : nullptr;
+    POINT point{};
+    HWND hit{};
+    {
+        const WindowCoordinates coordinates{window};
+        if (!coordinates.valid() || !GetCursorPos(&screen)) return;
+        point = screen;
+        if (!ScreenToClient(window, &point)) return;
+        if (geometry.contains({static_cast<float>(point.x), static_cast<float>(point.y)})) hit = WindowFromPoint(screen);
+    }
+    const gui::Point client{static_cast<float>(point.x), static_cast<float>(point.y)};
     const bool over_client = hit && (hit == window || GetAncestor(hit, GA_ROOT) == window);
     const auto update_position = [&] {
         const bool dragging = std::ranges::any_of(io.MouseDown, [](bool down) { return down; });
         if (over_client || sampled_buttons_ || dragging) {
-            io.AddMousePosEvent(static_cast<float>(point.x) * scale_x, static_cast<float>(point.y) * scale_y);
+            const auto mapped = geometry.to_layout(client);
+            io.AddMousePosEvent(mapped.x, mapped.y);
         } else {
             io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
         }
     };
-    if (sample_position) update_position();
+    if (sample_position) {
+        pointer_in_output_ = over_client;
+        update_position();
+    }
     CURSORINFO cursor{sizeof(cursor)};
     io.MouseDrawCursor = over_client && (!GetCursorInfo(&cursor) || !cursor.hCursor || (cursor.flags & CURSOR_SHOWING) == 0);
     if (native_buttons && !sampled_buttons_) return;

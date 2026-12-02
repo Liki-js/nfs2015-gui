@@ -17,6 +17,7 @@
 #include <ranges>
 #include <stdexcept>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -230,9 +231,11 @@ void exercise_slider_geometry(Host& host, Driver& driver, const std::filesystem:
     const auto float_box = driver.bounds("Test float slider"), int_box = driver.bounds("Test integer slider");
     const auto initial = host.renderer().capture();
     const auto float_rail = find_rail(initial, float_box), int_rail = find_rail(initial, int_box);
+    const float scale = ImGui::GetStyle().FontScaleDpi;
     require(float_rail.left == int_rail.left && float_rail.right == int_rail.right &&
-            float_rail.right - float_rail.left > 400, "Float and integer tracks disagree in the rendered pixels");
-    const auto rail = gui::slider_rail(float_box.min.x, float_box.max.x, 7.0f);
+            static_cast<float>(float_rail.right - float_rail.left) > 400 * scale,
+            "Float and integer tracks disagree in the rendered pixels");
+    const auto rail = gui::slider_rail(float_box.min.x, float_box.max.x, 7.0f * scale);
     for (const float fraction : {0.0f, 0.25f, 0.5f, 0.75f, 1.0f}) {
         const float position = rail.at(fraction);
         driver.click(position + (fraction == 1.0f ? 1.0f : 0.0f), (float_box.min.y + float_box.max.y) * 0.5f);
@@ -269,7 +272,8 @@ void exercise_slider_geometry(Host& host, Driver& driver, const std::filesystem:
     require(ui.apply_settings(loaded.settings), "Could not apply the reloaded slider settings");
     driver.frames(28);
     const auto blur = driver.bounds("Background blur");
-    require(std::abs(find_rail(host.renderer().capture(), blur).thumb - gui::slider_rail(blur.min.x, blur.max.x, 7).last) < 1.7f,
+    require(std::abs(find_rail(host.renderer().capture(), blur).thumb -
+                     gui::slider_rail(blur.min.x, blur.max.x, 7.0f * scale).last) < 1.7f,
             "Reloaded 100% blur did not reach the painted rail end");
     driver.key(VK_INSERT);
     require(ui.visible(), "Old hotkey remained active after loading settings");
@@ -291,6 +295,7 @@ void exercise_blur(Host& host, Driver& driver, const std::filesystem::path& evid
     driver.frames(28, false);
     const auto raw = host.renderer().capture();
     const auto panel = host.ui().panel_rect();
+    const float scale = ImGui::GetStyle().FontScaleDpi;
     settings.blur = 100;
     require(host.ui().apply_settings(settings), "Could not set maximum blur");
     driver.frames(28, false);
@@ -326,9 +331,12 @@ void exercise_blur(Host& host, Driver& driver, const std::filesystem::path& evid
             previous_detail = detail;
         }
         if (test.blur == 100) {
-            const unsigned x0 = static_cast<unsigned>(panel.x) + 167, y0 = static_cast<unsigned>(panel.y) + 57;
-            for (unsigned y = y0; y < y0 + 26; ++y) {
-                for (unsigned x = x0; x < x0 + 110; ++x) {
+            const auto x0 = static_cast<unsigned>(panel.x + 167.0f * scale);
+            const auto y0 = static_cast<unsigned>(panel.y + 57.0f * scale);
+            const auto x1 = x0 + static_cast<unsigned>(110.0f * scale);
+            const auto y1 = y0 + static_cast<unsigned>(26.0f * scale);
+            for (unsigned y = y0; y < y1; ++y) {
+                for (unsigned x = x0; x < x1; ++x) {
                     const auto at = (static_cast<std::size_t>(y) * pixels.width + x) * 4;
                     if (reference.rgba[at] >= 240 && reference.rgba[at + 1] >= 240 &&
                         reference.rgba[at + 2] >= 235 &&
@@ -341,7 +349,7 @@ void exercise_blur(Host& host, Driver& driver, const std::filesystem::path& evid
         pixels.save(evidence / test.filename);
         report << std::format("  Contrast matrix: blur {:.0f}%, opacity {:.0f}%, edge energy {:.0f}\n", test.blur, test.opacity, detail);
     }
-    require(foreground_count > 40, "Blur affected opaque foreground title pixels");
+    require(foreground_count > static_cast<unsigned>(40.0f * scale * scale), "Blur affected opaque foreground title pixels");
     host.frame(scene_time + 2.5f, step, false);
     require(!same_outside(reference, host.renderer().capture(), panel), "The contrast scene's moving edge did not move");
     host.set_scene(TestScene::night);
@@ -754,24 +762,32 @@ void exercise_input_and_layout(Host& host, Driver& driver, const std::filesystem
             host.renderer().width() == 1280 && host.renderer().height() == 720,
             "Windowed mode did not restore the previous client size");
     host.set_client_size(1280, 720);
+    driver.frames(4);
+    const auto standard_dpi = ui.panel_rect();
     driver.dpi(144);
+    require(ui.panel_rect().z - ui.panel_rect().x == standard_dpi.z - standard_dpi.x &&
+            ui.panel_rect().w - ui.panel_rect().y == standard_dpi.w - standard_dpi.y,
+            "Windows DPI changed the scale at fixed buffer dimensions");
+    host.set_client_size(435, 320);
+    driver.frames(4);
     const auto panel = ui.panel_rect();
-    require(!driver.visible("Interface scale"), "High-DPI check expected lower settings to require scrolling");
+    require(ImGui::GetStyle().FontScaleDpi == gui::minimum_adaptive_scale && !driver.visible("Interface scale"),
+            "Compact layout did not retain the font floor or require scrolling");
     driver.wheel(panel.z - 83, panel.w - 65, -WHEEL_DELTA * 5);
-    require(driver.visible("Interface scale"), "Wheel could not reach the bottom of high-DPI settings");
-    host.renderer().capture().save(evidence / "scroll-150pct.png");
+    require(driver.visible("Interface scale"), "Wheel could not reach the bottom of the compact settings");
+    host.renderer().capture().save(evidence / "compact-scroll.png");
     driver.click("Edit accent color");
     driver.frames(14);
     require(driver.popup(), "Color popup did not open in constrained viewport after scrolling");
     const auto* popup = GImGui->OpenPopupStack.back().Window;
     require(popup && popup->Pos.x >= 0 && popup->Pos.y >= 0 &&
-            popup->Pos.x + popup->Size.x <= 1280 && popup->Pos.y + popup->Size.y <= 720,
+            popup->Pos.x + popup->Size.x <= 435 && popup->Pos.y + popup->Size.y <= 320,
             "Color picker exceeded the constrained client view");
     driver.key(VK_ESCAPE);
     driver.dpi(192);
-    require(ui.panel_rect().w <= 720.0f && ui.panel_rect().z <= 1280.0f, "Panel clipped at 200% DPI");
+    require(ui.panel_rect().w <= 320.0f && ui.panel_rect().z <= 435.0f, "Panel clipped at 200% DPI");
     driver.dpi(96);
-    host.set_client_size(1280, 485);
+    host.set_client_size(435, 215);
     auto settings = ui.settings();
     settings.scale = 1.50f;
     require(ui.apply_settings(settings), "Could not apply 150% interface scale");
@@ -784,7 +800,8 @@ void exercise_input_and_layout(Host& host, Driver& driver, const std::filesystem
     const auto combo = driver.bounds("Test combo box");
     driver.wheel(combo.min.x - 12, reduced.w - 64, -WHEEL_DELTA * 12);
     require(!driver.visible("Test combo box") && !driver.popup() && driver.visible("Interface scale"),
-            "A clipped Combo retained its popup or blocked access to the bottom of the page");
+            std::format("Clipped combo: anchor {}, popup {}, scale {}",
+                driver.visible("Test combo box"), driver.popup(), driver.visible("Interface scale")));
     host.renderer().capture().save(evidence / "limited-height.png");
     settings.scale = 1.0f;
     require(ui.apply_settings(settings), "Could not restore 100% interface scale");
@@ -1014,7 +1031,8 @@ void exercise_context_recovery(Host& host, Driver& driver, const std::filesystem
         SendMessageW(host.window(), WM_SETFOCUS, 0, 0);
     };
     const auto check_style = [&](unsigned dpi) {
-        const float scale = settings.scale * (static_cast<float>(dpi) / 96.0f);
+        const auto display = ImGui::GetIO().DisplaySize;
+        const float scale = gui::adaptive_scale({display.x, display.y}, settings.scale);
         const auto& style = ImGui::GetStyle();
         require(style.FontSizeBase == 15.0f && style.FontScaleDpi == scale &&
                 style.WindowPadding.x == std::floor(10.0f * scale) &&
@@ -1091,8 +1109,8 @@ void exercise_context_recovery(Host& host, Driver& driver, const std::filesystem
         driver.click(10, 10);
     }
 
-    for (const auto [height, dpi] : {std::pair{485u, 96u}, {900u, 120u}}) {
-        host.set_client_size(1280, height);
+    for (const auto [height, dpi] : {std::pair{280u, 96u}, {320u, 120u}}) {
+        host.set_client_size(435, height);
         driver.dpi(dpi);
         settle();
         const auto panel = ui.panel_rect();
@@ -1211,6 +1229,115 @@ void verify(Host& host, const std::filesystem::path& evidence, Log& log, Verific
     report << "\nPASS Final DXGI Present and clean D3D11 diagnostics when available.\n";
     require(report.good(), "Verification report could not be written");
     log.info("Verification finished successfully");
+}
+
+void verify_scaling(Host& host, const std::filesystem::path& evidence) {
+    std::ofstream report(evidence / "verification.txt", std::ios::trunc);
+    std::ofstream samples(evidence / "atlas.csv", std::ios::trunc);
+    require(report.good() && samples.good(), "Could not open adaptive scaling reports");
+    samples << "cycle,width,height,preference,atlas_cpu_bytes,atlas_gpu_bytes\n";
+    Driver driver(host);
+    auto& ui = host.ui();
+    auto settings = ui.settings();
+    settings.scale = 0.85f;
+    require(ui.apply_settings(settings), "Could not set 85% interface scale");
+    for (const auto& fixture : {std::tuple{1280u, 720u, 0.68f, "720p-85.png"},
+                                 {435u, 320u, 0.64f, "compact-064.png"}}) {
+        const auto [width, height, scale, name] = fixture;
+        host.set_client_size(width, height);
+        driver.move(0, 0);
+        driver.frames(24);
+        require(std::abs(ImGui::GetStyle().FontScaleDpi - scale) < 0.0001f &&
+                driver.visible("Test checkbox") && driver.visible("Edit test color"),
+                "The minimum font and core controls were not drawn at the expected scale");
+        host.renderer().capture().save(evidence / name);
+        const auto checkbox = ui.preview().checkbox;
+        driver.click("Test checkbox");
+        require(checkbox != ui.preview().checkbox, "A click missed in the small viewport");
+        driver.click("Edit test color");
+        driver.frames(16);
+        require(driver.popup(), "Could not open the color editor at the smallest scale");
+        const auto* popup = GImGui->OpenPopupStack.back().Window;
+        require(popup && popup->Pos.x >= 0.0f && popup->Pos.y >= 0.0f &&
+                popup->Pos.x + popup->Size.x <= static_cast<float>(width) &&
+                popup->Pos.y + popup->Size.y <= static_cast<float>(height),
+                "The color editor exceeded the visible viewport");
+        host.renderer().capture().save(evidence / std::format("picker-{}", name));
+        driver.key(VK_ESCAPE);
+    }
+
+    constexpr std::array<std::pair<unsigned, unsigned>, 7> sizes{{
+        {1280u, 720u}, {1280u, 1024u}, {1920u, 1080u}, {2560u, 1440u},
+        {3440u, 1440u}, {3840u, 2160u}, {5120u, 2880u},
+    }};
+    const auto atlas_bytes = [] {
+        const auto& atlas = *ImGui::GetIO().Fonts;
+        std::uint64_t cpu{}, gpu{};
+        for (const auto* texture : atlas.TexList) {
+            if (texture->Pixels) cpu += static_cast<std::uint64_t>(texture->GetSizeInBytes());
+            if (texture->GetTexID() == ImTextureID_Invalid) continue;
+            const auto view = reinterpret_cast<ID3D11ShaderResourceView*>(texture->GetTexID());
+            dx11::ComPtr<ID3D11Resource> resource;
+            dx11::ComPtr<ID3D11Texture2D> image;
+            view->GetResource(&resource);
+            check_hr(resource.As(&image), "Measure the DX11 font atlas");
+            D3D11_TEXTURE2D_DESC desc{};
+            image->GetDesc(&desc);
+            require(desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM, "Unexpected font atlas format in the DX11 backend");
+            gpu += 4ull * desc.Width * desc.Height;
+        }
+        return std::pair{cpu, gpu};
+    };
+    settings.blur = 0.0f;
+    std::pair<std::uint64_t, std::uint64_t> last{};
+    std::uint64_t peak_cpu{}, peak_gpu{};
+    for (unsigned cycle = 0; cycle < 3; ++cycle) {
+        for (const auto [width, height] : sizes) {
+            host.set_client_size(width, height);
+            for (const unsigned dpi : {96u, 120u, 144u, 192u}) {
+                driver.dpi(dpi);
+                for (const float preference : {0.85f, 0.93f, 1.0f, 1.07f, 1.16f, 1.27f, 1.39f, 1.5f}) {
+                    settings.scale = preference;
+                    require(ui.apply_settings(settings), "Could not apply a scaling sweep configuration");
+                    driver.frames(2);
+                    const auto panel = ui.panel_rect();
+                    require(host.renderer().width() == width && host.renderer().height() == height &&
+                            panel.x >= 0.0f && panel.y >= 0.0f &&
+                            panel.z <= static_cast<float>(width) && panel.w <= static_cast<float>(height) &&
+                            ui.settings() == settings,
+                            "A resolution, DPI or preference combination exceeded the frame or changed settings");
+                    const auto [cpu, gpu] = atlas_bytes();
+                    peak_cpu = std::max(peak_cpu, cpu);
+                    peak_gpu = std::max(peak_gpu, gpu);
+                    samples << std::format("{},{},{},{:.2f},{},{}\n", cycle, width, height, preference, cpu, gpu);
+                }
+            }
+        }
+        const auto bytes = atlas_bytes();
+        if (cycle != 0) require(bytes == last, "The same scale and resolution sequence grew the font atlas after warmup");
+        last = bytes;
+    }
+    report << std::format("Font pixel storage peak: CPU {} bytes, GPU {} bytes. "
+                          "Includes coexisting atlas textures when observed.\n", peak_cpu, peak_gpu);
+    require(peak_cpu > 0 && peak_gpu > 0 && peak_cpu <= 16ull * 1024 * 1024 && peak_gpu <= 16ull * 1024 * 1024,
+            "The font atlas exceeded the memory budget");
+
+    host.set_scene(TestScene::contrast);
+    settings.scale = 1.0f;
+    for (const auto [width, height] : {std::pair{1280u, 720u}, {1920u, 1080u}, {3840u, 2160u}, {5120u, 2880u}}) {
+        host.set_client_size(width, height);
+        for (const float blur : {0.0f, 60.0f}) {
+            settings.blur = blur;
+            require(ui.apply_settings(settings), "Could not apply the blur fixture");
+            driver.frames(4, false);
+            const auto panel = ui.panel_rect();
+            const auto name = std::format("blur-{}-{}", height, static_cast<int>(blur));
+            host.renderer().capture().save(evidence / (name + ".png"));
+            report << std::format("{} panel {:.2f},{:.2f} {:.2f},{:.2f}\n", name, panel.x, panel.y, panel.z, panel.w);
+        }
+    }
+    require(host.renderer().debug_issues() == 0, "DX11 reported warnings in the scaling sweep");
+    report << "PASS Small text and pointer fixtures, 672 adaptive combinations, steady atlas capacity, and blur captures.\n";
 }
 
 } // namespace nfs::host

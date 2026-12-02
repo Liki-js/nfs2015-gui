@@ -145,24 +145,25 @@ void queue_generations() {
         {.kind=EventKind::button, .pressed=true}, {.kind=EventKind::move, .x=3},
         {.kind=EventKind::wheel, .y=1},
     };
-    require(queue.push(sequence), "A short packet overflowed");
+    const auto geometry = queue.geometry();
+    require(queue.push(sequence, geometry), "A short packet overflowed");
     InputBatch old;
-    queue.take(old);
+    require(queue.take(old, geometry), "A stable geometry could not be sampled");
     require(old.count == 4 && old.events[0].x == 2 && old.events[1].kind == EventKind::button &&
             old.events[2].x == 3 && old.events[3].kind == EventKind::wheel,
             "Motion coalescing changed the order of native pointer actions");
 
     std::array<Event, InputBatch::capacity - 1> backlog;
     backlog.fill({.kind=EventKind::text, .value='x'});
-    require(queue.push(backlog), "Overflow precondition failed");
+    require(queue.push(backlog, geometry), "Overflow precondition failed");
     const Event release[]{ {.kind=EventKind::move, .x=99}, {.kind=EventKind::button} };
-    require(!queue.push(release), "A partial logical packet survived overflow");
+    require(!queue.push(release, geometry), "A partial logical packet survived overflow");
     require(InputQueue::open(queue.generation()) && queue.generation() != old.generation,
             "Overflow failed to invalidate a taken batch inside an open menu");
     const Event fresh{.kind=EventKind::key, .value=65, .pressed=true};
-    require(queue.push(std::span{&fresh, 1}), "New input could not follow a reset");
+    require(queue.push(std::span{&fresh, 1}, geometry), "New input could not follow a reset");
     InputBatch next;
-    queue.take(next);
+    require(queue.take(next, geometry), "Queue overflow changed the geometry");
     require(next.count == 1 && next.events[0].kind == EventKind::key && next.generation == queue.generation(),
             "An old packet or its fragment leaked across the barrier");
     queue.set_open(false);
@@ -183,17 +184,17 @@ void concurrent_reset_after_take() {
         backlog.fill({.kind=EventKind::text, .value='x'});
         for (unsigned index = 1; index <= rounds; ++index) {
             const Event event{.kind=EventKind::button, .value=index, .pressed=true};
-            producer_ok &= queue.push(std::span{&event, 1});
+            producer_ok &= queue.push(std::span{&event, 1}, queue.geometry());
             exchanged.arrive_and_wait();
             exchanged.arrive_and_wait();
-            producer_ok &= !queue.push(backlog);
+            producer_ok &= !queue.push(backlog, queue.geometry());
             exchanged.arrive_and_wait();
         }
     });
     InputBatch taken;
     for (unsigned index = 1; index <= rounds; ++index) {
         exchanged.arrive_and_wait();
-        queue.take(taken);
+        consumer_ok &= queue.take(taken, queue.geometry());
         consumer_ok &= taken.count == 1 && taken.events[0].value == index;
         exchanged.arrive_and_wait();
         exchanged.arrive_and_wait();
@@ -216,7 +217,7 @@ void commit_order() {
     std::jthread window([&] {
         started.wait();
         reset_requested.count_down();
-        queue.set_open(false);
+        queue.geometry_changed();
         after_publication = queue.generation();
         observed_value = committed_value.load();
     });
@@ -228,7 +229,7 @@ void commit_order() {
     });
     if (!published) started.count_down();
     window.join();
-    require(published && observed_value == 1 && after_publication != first && !InputQueue::open(after_publication),
+    require(published && observed_value == 1 && after_publication != first && InputQueue::open(after_publication),
             "A reset failed to order with an already admitted publication");
     require(!queue.commit(first, [&]() noexcept { committed_value = 2; }) && committed_value == 1,
             "A stale action changed data after the reset completed");
@@ -246,6 +247,35 @@ void commit_order() {
     require(queue.close_if_current(fresh) && !queue.close_if_current(fresh), "Close did not revoke its own generation");
 }
 
+void geometry_order() {
+    InputQueue queue;
+    queue.set_enabled(true);
+    queue.set_open(true);
+    const auto observed = queue.geometry();
+    const Event press[]{ {.kind=EventKind::move, .x=100, .y=200}, {.kind=EventKind::button, .pressed=true} };
+    require(queue.push(press, observed), "Could not queue the old geometry packet");
+    InputBatch old;
+    require(queue.take(old, observed) && old.count == 2, "Old frame did not receive its packet");
+    queue.geometry_changed(); // Window notification before the new back buffer.
+    const auto window = queue.geometry();
+    require(!queue.take(old, observed) && old.generation == 0 && !queue.push(press, observed),
+            "An old geometry probe or reentrant message passed the revision check");
+    require(queue.push(press, window), "Could not queue input during the window transition");
+    require(queue.take(old, window, true) && old.count == 0 && old.geometry != window,
+            "Back buffer resize admitted events from a partially updated presentation");
+    require(!queue.close_for_geometry(window, old.generation) && queue.push(press, old.geometry),
+            "Retired geometry could close a newer menu or discourage new events");
+    const auto earlier_menu = queue.generation();
+    queue.set_open(false);
+    queue.set_open(true);
+    require(!queue.close_for_geometry(queue.geometry(), earlier_menu) && InputQueue::open(queue.generation()),
+            "An old probe closed a newly opened menu on the same geometry");
+    queue.geometry_changed(); // A second notification after the back buffer.
+    require(!queue.current(old.generation) && !queue.push(press, old.geometry) &&
+            queue.close_for_geometry(queue.geometry(), queue.generation()) && !InputQueue::open(queue.generation()),
+            "Late notification or unavailable geometry left old input authorized");
+}
+
 } // namespace
 
 int main() {
@@ -256,6 +286,7 @@ int main() {
         queue_generations();
         concurrent_reset_after_take();
         commit_order();
+        geometry_order();
         std::cout << "Input ownership, pointer packets and queue generations passed.\n";
         return 0;
     } catch (const std::exception& error) {
