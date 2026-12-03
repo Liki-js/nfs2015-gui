@@ -12,6 +12,8 @@
 
 [Проверка внутреннего ASI на Steam Build 10351394](docs/InternalIntegration.md) содержит результаты запуска, управления и рендеринга в `NFS16.exe`. [Исследование UASIL и FrameGui](docs/AsiLoaderEvaluation.md) сохраняет исходные результаты ETW, Process Monitor и прежних стендовых проверок. Stage01.md, Refinement.md, GameIntegration.md и InternalGuiEvaluation.md описывают предыдущие этапы.
 
+Результаты проверки адаптивного масштаба, ограничения тестирования и разбор чтения INI в MSIX зафиксированы в отчёте. [Приёмка Upgrade 6.5](docs/Upgrade65Acceptance.md)
+
 Ссылки на `out/` и `ghidra/` в отчётах ведут к локальным материалам проверок.
 
 ## Сборка и запуск
