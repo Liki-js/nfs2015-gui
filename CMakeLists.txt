@@ -46,12 +46,7 @@ function(nfs_windows_target target)
     target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 endfunction()
 
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    shaders/fullscreen.hlsl shaders/blur.hlsl shaders/scene.hlsl)
-file(READ shaders/fullscreen.hlsl fullscreen_hlsl)
-file(READ shaders/blur.hlsl blur_hlsl)
-file(READ shaders/scene.hlsl scene_hlsl)
-configure_file(shaders/shaders.hpp.in generated/shaders.hpp @ONLY)
+include(cmake/Shaders.cmake)
 
 add_library(nfs_core STATIC src/core/color.cpp src/core/animation.cpp)
 nfs_target(nfs_core)
@@ -87,8 +82,13 @@ target_link_libraries(nfs_platform_win32 PRIVATE nfs_ui nfs_imgui_win32)
 
 add_library(nfs_renderer_dx11 STATIC src/renderer/dx11/blur.cpp src/renderer/dx11/pass.cpp)
 nfs_windows_target(nfs_renderer_dx11)
-target_include_directories(nfs_renderer_dx11 PUBLIC src/renderer/dx11 PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(nfs_renderer_dx11 PRIVATE nfs_log_win32 d3dcompiler)
+target_include_directories(nfs_renderer_dx11 PUBLIC src/renderer/dx11
+    PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated/dxbc/$<CONFIG>")
+target_link_libraries(nfs_renderer_dx11 PRIVATE nfs_log_win32)
+nfs_shader(nfs_renderer_dx11 fullscreen vertex vs_5_0)
+nfs_shader(nfs_renderer_dx11 blur downsample ps_5_0)
+nfs_shader(nfs_renderer_dx11 blur horizontal ps_5_0)
+nfs_shader(nfs_renderer_dx11 blur vertical ps_5_0)
 
 add_library(nfs_frame_gui_dx11 STATIC src/runtime/dx11/frame_gui.cpp)
 nfs_windows_target(nfs_frame_gui_dx11)
@@ -103,10 +103,12 @@ add_library(nfs_gui_host_code OBJECT
     tools/gui_host/verification.cpp)
 nfs_windows_target(nfs_gui_host_code)
 target_compile_definitions(nfs_gui_host_code PRIVATE NFS_GUI_VERSION="${PROJECT_VERSION}")
-target_include_directories(nfs_gui_host_code PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_include_directories(nfs_gui_host_code PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated/dxbc/$<CONFIG>")
+nfs_shader(nfs_gui_host_code scene night_scene ps_5_0)
+nfs_shader(nfs_gui_host_code state_probe state_probe cs_5_0)
 target_link_libraries(nfs_gui_host_code PRIVATE nfs_ui nfs_frame_rate nfs_settings_win32 nfs_log_win32
     nfs_platform_win32 nfs_frame_gui_dx11 nfs_imgui_win32 nfs_imgui_dx11
-    d3d11 d3dcompiler dwmapi windowscodecs ole32 shell32 psapi)
+    d3d11 dwmapi windowscodecs ole32 shell32 psapi)
 
 add_executable(nfs_gui_host WIN32)
 target_link_libraries(nfs_gui_host PRIVATE nfs_gui_host_code)
@@ -214,11 +216,11 @@ nfs_expect_links(nfs_imgui_win32 PUBLIC nfs_imgui PRIVATE dwmapi)
 nfs_expect_links(nfs_imgui_dx11 PUBLIC nfs_imgui PRIVATE d3dcompiler)
 nfs_expect_links(nfs_ui PUBLIC nfs_core nfs_settings nfs_imgui nfs_frame_rate PRIVATE nfs_log_win32)
 nfs_expect_links(nfs_platform_win32 PRIVATE nfs_ui nfs_imgui_win32)
-nfs_expect_links(nfs_renderer_dx11 PRIVATE nfs_log_win32 d3dcompiler)
+nfs_expect_links(nfs_renderer_dx11 PRIVATE nfs_log_win32)
 nfs_expect_links(nfs_frame_gui_dx11 PUBLIC nfs_renderer_dx11 PRIVATE nfs_ui nfs_log_win32 nfs_imgui_dx11)
 nfs_expect_links(nfs_gui_host_code PRIVATE nfs_ui nfs_frame_rate nfs_settings_win32 nfs_log_win32
     nfs_platform_win32 nfs_frame_gui_dx11 nfs_imgui_win32 nfs_imgui_dx11
-    d3d11 d3dcompiler dwmapi windowscodecs ole32 shell32 psapi)
+    d3d11 dwmapi windowscodecs ole32 shell32 psapi)
 nfs_expect_links(nfs_gui_host PRIVATE nfs_gui_host_code)
 nfs_expect_links(nfs_min_hook)
 nfs_expect_links(nfs_input_routing)

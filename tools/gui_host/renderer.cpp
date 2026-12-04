@@ -2,9 +2,9 @@
 
 #include "log.hpp"
 #include "gui.hpp"
-#include "shaders.hpp"
+#include "night_scene.h"
+#include "state_probe.h"
 
-#include <d3dcompiler.h>
 #include <d3d11sdklayers.h>
 #include <imgui.h>
 #include <imgui_impl_dx11.h>
@@ -110,7 +110,7 @@ Renderer::Renderer(HWND window, unsigned width, unsigned height, RendererOptions
              "Create flip-model swap chain");
     check_hr(factory->MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER), "Configure Alt+Enter ownership");
     pass_ = std::make_unique<dx11::FullscreenPass>(*device_.Get());
-    sky_ = dx11::FullscreenPass::pixel_shader(*device_.Get(), shaders::scene, "night_scene", "scene.hlsl");
+    sky_ = dx11::FullscreenPass::pixel_shader(*device_.Get(), dxbc_night_scene, "Create Test Host scene shader");
     frame_gui_ = std::make_unique<dx11::FrameGui>(*context_.Get(), log, !options.disable_blur);
     if (options.disable_blur) log.info("Blur disabled by startup option; using translucent material");
     create_targets();
@@ -235,12 +235,8 @@ void Pixels::save(const std::filesystem::path& file) const {
 }
 
 bool Renderer::verify_context_restore(gui::Gui& gui) {
-    constexpr std::string_view compute_source = "[numthreads(1, 1, 1)] void main() {}";
-    ComPtr<ID3DBlob> code;
-    check_hr(D3DCompile(compute_source.data(), compute_source.size(), "state_probe", nullptr, nullptr,
-                        "main", "cs_5_0", 0, 0, &code, nullptr), "Compile state probe compute shader");
     ComPtr<ID3D11ComputeShader> compute;
-    check_hr(device_->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &compute),
+    check_hr(device_->CreateComputeShader(dxbc_state_probe, sizeof(dxbc_state_probe), nullptr, &compute),
              "Create state probe compute shader");
     auto sample = dx11::make_surface(*device_.Get(), 8, 8, DXGI_FORMAT_R8G8B8A8_TYPELESS,
                                     DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);

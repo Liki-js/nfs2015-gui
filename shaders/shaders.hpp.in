@@ -1,7 +1,0 @@
-#pragma once
-
-namespace nfs::shaders {
-inline constexpr char fullscreen[] = R"shader(@fullscreen_hlsl@)shader";
-inline constexpr char blur[] = R"shader(@blur_hlsl@)shader";
-inline constexpr char scene[] = R"shader(@scene_hlsl@)shader";
-} // namespace nfs::shaders

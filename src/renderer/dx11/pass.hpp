@@ -4,7 +4,7 @@
 #include <wrl/client.h>
 
 #include <array>
-#include <string_view>
+#include <span>
 
 namespace nfs::dx11 {
 
@@ -24,8 +24,8 @@ class FullscreenPass {
 public:
     explicit FullscreenPass(ID3D11Device& device);
 
-    static ComPtr<ID3D11PixelShader> pixel_shader(ID3D11Device& device, std::string_view source,
-                                                  const char* name, const char* file);
+    static ComPtr<ID3D11PixelShader> pixel_shader(ID3D11Device& device, std::span<const BYTE> bytecode,
+                                                  const char* name);
     // Deliberately sets pipeline state on its supplied context. Use an owned context or a command list.
     void draw(ID3D11DeviceContext& context, ID3D11PixelShader& pixel, ID3D11RenderTargetView& target,
               unsigned width, unsigned height, ID3D11ShaderResourceView* source = nullptr,

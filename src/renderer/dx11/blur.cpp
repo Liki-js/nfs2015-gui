@@ -1,7 +1,9 @@
 #include "blur.hpp"
 
 #include "log.hpp"
-#include "shaders.hpp"
+#include "downsample.h"
+#include "horizontal.h"
+#include "vertical.h"
 
 #include <algorithm>
 #include <cmath>
@@ -38,9 +40,9 @@ ShaderConstants make_kernel(float strength) {
 
 Blur::Blur(ID3D11Device& device)
     : device_(device), pass_(device),
-      resize_(FullscreenPass::pixel_shader(device, shaders::blur, "downsample", "blur.hlsl")),
-      horizontal_(FullscreenPass::pixel_shader(device, shaders::blur, "horizontal", "blur.hlsl")),
-      vertical_(FullscreenPass::pixel_shader(device, shaders::blur, "vertical", "blur.hlsl")) {}
+      resize_(FullscreenPass::pixel_shader(device, dxbc_downsample, "Create downsample shader")),
+      horizontal_(FullscreenPass::pixel_shader(device, dxbc_horizontal, "Create horizontal blur shader")),
+      vertical_(FullscreenPass::pixel_shader(device, dxbc_vertical, "Create vertical blur shader")) {}
 
 ID3D11ShaderResourceView* Blur::render(ID3D11DeviceContext& immediate,
                                      ID3D11ShaderResourceView& source, float intensity) {

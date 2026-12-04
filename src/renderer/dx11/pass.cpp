@@ -1,29 +1,9 @@
 #include "pass.hpp"
 
 #include "log.hpp"
-#include "shaders.hpp"
-
-#include <d3dcompiler.h>
-#include <format>
-#include <stdexcept>
+#include "vertex.h"
 
 namespace nfs::dx11 {
-namespace {
-
-ComPtr<ID3DBlob> compile(std::string_view source, const char* entry, const char* target, const char* file) {
-    ComPtr<ID3DBlob> output, diagnostics;
-    const HRESULT result = D3DCompile(source.data(), source.size(), file, nullptr, nullptr, entry, target,
-                                      D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3,
-                                      0, &output, &diagnostics);
-    if (FAILED(result) && diagnostics) {
-        throw std::runtime_error(std::format("{} / {}: {}", file, entry,
-                                 static_cast<const char*>(diagnostics->GetBufferPointer())));
-    }
-    check_hr(result, "Compile shader");
-    return output;
-}
-
-} // namespace
 
 Surface make_surface(ID3D11Device& device, unsigned width, unsigned height,
                      DXGI_FORMAT texture_format, DXGI_FORMAT color_view_format) {
@@ -50,8 +30,7 @@ Surface make_surface(ID3D11Device& device, unsigned width, unsigned height,
 }
 
 FullscreenPass::FullscreenPass(ID3D11Device& device) {
-    const auto blob = compile(shaders::fullscreen, "vertex", "vs_5_0", "fullscreen.hlsl");
-    check_hr(device.CreateVertexShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &vertex_),
+    check_hr(device.CreateVertexShader(dxbc_vertex, sizeof(dxbc_vertex), nullptr, &vertex_),
              "Create fullscreen vertex shader");
     D3D11_SAMPLER_DESC sampler{};
     sampler.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
@@ -73,11 +52,10 @@ FullscreenPass::FullscreenPass(ID3D11Device& device) {
     check_hr(device.CreateBuffer(&constants, nullptr, &parameters_), "Create fullscreen shader constants");
 }
 
-ComPtr<ID3D11PixelShader> FullscreenPass::pixel_shader(ID3D11Device& device, std::string_view source,
-                                                     const char* name, const char* file) {
-    const auto blob = compile(source, name, "ps_5_0", file);
+ComPtr<ID3D11PixelShader> FullscreenPass::pixel_shader(ID3D11Device& device, std::span<const BYTE> bytecode,
+                                                     const char* name) {
     ComPtr<ID3D11PixelShader> shader;
-    check_hr(device.CreatePixelShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &shader), name);
+    check_hr(device.CreatePixelShader(bytecode.data(), bytecode.size(), nullptr, &shader), name);
     return shader;
 }
 

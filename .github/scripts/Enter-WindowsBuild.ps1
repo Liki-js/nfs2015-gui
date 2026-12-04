@@ -38,7 +38,9 @@ function Test-Sdk {
             $_.DisplayName -eq "Windows Software Development Kit - Windows $($lock.sdk.version)" -and
             $_.DisplayVersion -eq $lock.sdk.bundleVersion
         }
-    return $registered -and (Test-Path -LiteralPath (Join-Path $kit "Lib/$($lock.sdk.directory)/um/x64/d3d11.lib"))
+    $fxc = Get-Item -LiteralPath (Join-Path $kit "bin/$($lock.sdk.directory)/x64/fxc.exe") -ErrorAction SilentlyContinue
+    return $registered -and (Test-Path -LiteralPath (Join-Path $kit "Lib/$($lock.sdk.directory)/um/x64/d3d11.lib")) -and
+        $fxc.VersionInfo.ProductVersion -eq $lock.sdk.version
 }
 
 $cmakeZip = Get-VerifiedDownload $lock.cmake 'cmake.zip'
@@ -94,6 +96,7 @@ $identity = [ordered]@{
     sdk = $env:WindowsSDKVersion.TrimEnd('\')
     sdkPackage = $lock.sdk.version
     sdkPath = $env:WindowsSdkDir
+    fxcVersion = (Get-Item -LiteralPath "$env:WindowsSdkDir/bin/$($lock.sdk.directory)/x64/fxc.exe").VersionInfo.ProductVersion
     cmake = $cmake
     cmakeVersion = (& $cmake --version | Select-Object -First 1)
     ninja = $ninja
@@ -102,7 +105,8 @@ $identity = [ordered]@{
 }
 $identity | ConvertTo-Json
 if ($identity.compilerVersion -ne $lock.msvc.compiler -or $identity.linkerVersion -ne $lock.msvc.linker -or
-    $identity.sdk -ne $lock.sdk.directory -or $env:VSCMD_ARG_TGT_ARCH -ne 'x64' -or
+    $identity.sdk -ne $lock.sdk.directory -or $identity.fxcVersion -ne $lock.sdk.version -or
+    $env:VSCMD_ARG_TGT_ARCH -ne 'x64' -or
     $identity.cmakeVersion -ne "cmake version $($lock.cmake.version)" -or
     $identity.ninjaVersion -ne $lock.ninja.version -or
     [version]$identity.runtime -lt [version]$lock.msvc.redistributable) {
