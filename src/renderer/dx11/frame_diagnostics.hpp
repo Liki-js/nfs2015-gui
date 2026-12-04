@@ -12,6 +12,7 @@ struct FrameDiagnostics {
     void (*mark)(void*, FrameStage, bool begin, std::uint64_t pixels) noexcept;
     void (*texture_created)(void*, std::uint64_t bytes) noexcept;
     long (*allocation_result)(void*) noexcept{};
+    bool force_full_blur{};
 
     [[nodiscard]] long check_allocation() const noexcept {
         return allocation_result ? allocation_result(data) : 0;

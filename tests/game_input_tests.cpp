@@ -562,6 +562,29 @@ void overflow_and_late_frame() {
         draw(read());
     }
 
+    const auto panel = gui.panel_rect();
+    const auto before_drag = gui.settings();
+    const int drag_x = static_cast<int>(panel.x + (panel.z - panel.x) * 0.43f);
+    const int drag_y = static_cast<int>(panel.y + 5.0f);
+    mouse(WM_MOUSEMOVE, drag_x, drag_y);
+    draw(read());
+    mouse(WM_LBUTTONDOWN, drag_x, drag_y);
+    draw(read());
+    mouse(WM_MOUSEMOVE, drag_x + 110, drag_y + 35);
+    const auto drag_frame = read();
+    adapter.apply(drag_frame, io, gui, nullptr, projection);
+    gui.begin_frame(1.0f / 60.0f, true);
+    require(drag_frame.validity().valid() && ImGui::GetCurrentContext()->MovingWindow && io.MouseDown[0],
+            "The old frame did not hold an active panel drag");
+    SendMessageW(game.hwnd, WM_DPICHANGED, MAKEWPARAM(192, 192), 0);
+    const auto prepared = gui.prepare_panel(drag_frame.validity());
+    gui.draw_prepared(prepared, {}, false, drag_frame.validity());
+    ImGui::EndFrame();
+    require(gui.settings() == before_drag && prepared.position.x == panel.x && prepared.position.y == panel.y &&
+            !drag_frame.validity().valid(), "Stale geometry published a drag during panel preparation");
+    mouse(WM_LBUTTONUP, drag_x + 110, drag_y + 35);
+    draw(read());
+
     constexpr nfs::gui::OutputGeometry offset{{1280, 800}, {{32, 44}, {640, 400}}};
     const auto draw_offset = [&] {
         const auto frame = read();

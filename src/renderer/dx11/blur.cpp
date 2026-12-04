@@ -2,6 +2,7 @@
 
 #include "log.hpp"
 #include "downsample.h"
+#include "downsample_region.h"
 #include "horizontal.h"
 #include "vertical.h"
 
@@ -14,7 +15,7 @@ namespace {
 
 ShaderConstants make_kernel(float strength) {
     const float sigma = std::lerp(0.65f, 5.0f, strength);
-    const int pairs = std::clamp(static_cast<int>(std::ceil(1.5f * sigma)), 1, 8);
+    const int pairs = std::clamp(static_cast<int>(std::ceil(1.5f * sigma)), 1, max_blur_pairs);
     const auto weight = [sigma](float distance) {
         const float normalized = distance / sigma;
         return std::exp(-0.5f * normalized * normalized);
@@ -63,7 +64,7 @@ ID3D11ShaderResourceView* Blur::render(ID3D11DeviceContext& immediate,
 
 ID3D11ShaderResourceView* Blur::draw(ID3D11DeviceContext& context,
                                    ID3D11ShaderResourceView& source, float intensity,
-                                   const FrameDiagnostics* diagnostics) {
+                                   const FrameDiagnostics* diagnostics, const BlurDownsample* region) {
     if (!std::isfinite(intensity) || intensity <= 0.0f) return nullptr;
     if (&source == ping_.view.Get() || &source == pong_.view.Get()) return nullptr;
 
@@ -86,7 +87,11 @@ ID3D11ShaderResourceView* Blur::draw(ID3D11DeviceContext& context,
     texture->GetDesc(&desc);
     if (desc.SampleDesc.Count != 1) return nullptr;
 
-    const unsigned width = (desc.Width + 1) / 2, height = (desc.Height + 1) / 2;
+    const unsigned width = region ? region->width : (desc.Width + 1) / 2;
+    const unsigned height = region ? region->height : (desc.Height + 1) / 2;
+    if (region && !resize_region_) {
+        resize_region_ = FullscreenPass::pixel_shader(device_, dxbc_downsample_region, "Create regional downsample shader");
+    }
     if (!ping_.view || width_ != width || height_ != height) {
         constexpr auto format = DXGI_FORMAT_R16G16B16A16_FLOAT;
         auto new_ping = make_surface(device_, width, height, format, format, diagnostics);
@@ -110,7 +115,8 @@ ID3D11ShaderResourceView* Blur::draw(ID3D11DeviceContext& context,
         pass_.draw(context, shader, *target.target.Get(), width, height, input, constants);
         if (diagnostics) diagnostics->mark(diagnostics->data, stage, false, 0);
     };
-    draw_pass(FrameStage::downsample, *resize_.Get(), ping_, &source, {});
+    auto* downsample = region ? resize_region_.Get() : resize_.Get();
+    draw_pass(FrameStage::downsample, *downsample, ping_, &source, region ? region->coordinates : ShaderConstants{});
     draw_pass(FrameStage::horizontal, *horizontal_.Get(), pong_, ping_.view.Get(), parameters);
     parameters[0] = 0;
     parameters[1] = 1.0f / static_cast<float>(height);

@@ -85,6 +85,7 @@ private:
 void verify(Host& host, const std::filesystem::path& evidence, Log& log, VerificationOptions options,
             FrameRateFixture& frame_rate_source);
 void verify_scaling(Host& host, const std::filesystem::path& evidence);
+void verify_blur(Host& host, const std::filesystem::path& evidence);
 void benchmark(Host& host, std::ostream& output, unsigned frames = 48, std::ostream* samples = nullptr,
                std::ostream* passes = nullptr);
 void soak(Host& host, unsigned seconds, std::ostream& output, unsigned recovery_interval = 0);

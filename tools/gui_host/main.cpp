@@ -61,7 +61,7 @@ struct LaunchOptions {
     TestScene scene{TestScene::night};
     unsigned benchmark_frames{}, recovery_seconds{};
     unsigned benchmark_width{1280}, benchmark_height{800};
-    bool reset_settings{}, capture_closed{}, scaling{}, pass_timings{};
+    bool reset_settings{}, capture_closed{}, scaling{}, blur_verification{}, pass_timings{};
 };
 
 unsigned measurement_count(std::wstring_view value, unsigned minimum, unsigned maximum, const char* option) {
@@ -90,10 +90,11 @@ LaunchOptions arguments() {
 #endif
     for (int index = 1; index < count; ++index) {
         const std::wstring_view arg(args.get()[index]);
-        if ((arg == L"--verify" || arg == L"--verify-scaling") && index + 1 < count) {
+        if ((arg == L"--verify" || arg == L"--verify-scaling" || arg == L"--verify-blur") && index + 1 < count) {
             if (!options.evidence.empty()) throw std::runtime_error("Run one verification at a time");
             options.evidence = args.get()[++index];
             options.scaling = arg == L"--verify-scaling";
+            options.blur_verification = arg == L"--verify-blur";
         }
         else if (arg == L"--capframex" && index + 2 < count) {
             options.capture_log = args.get()[++index];
@@ -134,7 +135,7 @@ LaunchOptions arguments() {
         else if (arg == L"--no-blur") options.renderer.disable_blur = true;
         else if (arg == L"--reset-settings") options.reset_settings = true;
         else throw std::runtime_error("Use --warp, --no-blur, --contrast, --reset-settings, --verify <directory> "
-                                      "[--record] [--soak <seconds>], --verify-scaling <directory>, "
+                                      "[--record] [--soak <seconds>], --verify-scaling <directory>, --verify-blur <directory>, "
                                       "--capframex <directory> <closed|material|blur>, "
                                       "--benchmark [or --benchmark-passes] <directory> <frames> [width height] "
                                       "or --recovery-soak <directory> <seconds>");
@@ -149,9 +150,9 @@ LaunchOptions arguments() {
     if (options.evidence.empty() && (options.verification.record || options.verification.soak_seconds != 0)) {
         throw std::runtime_error("--record and --soak require --verify");
     }
-    if (options.scaling && (options.verification.record || options.verification.soak_seconds != 0 ||
-                            options.verification.fallback)) {
-        throw std::runtime_error("Use --verify-scaling with the default graphics workload");
+    if ((options.scaling || options.blur_verification) &&
+        (options.verification.record || options.verification.soak_seconds != 0 || options.verification.fallback)) {
+        throw std::runtime_error("Use --verify-scaling and --verify-blur with the default graphics workload");
     }
     if (!options.measurement.empty() && (!options.evidence.empty() || !options.capture_log.empty() ||
         options.renderer.disable_blur || options.reset_settings || options.scene != TestScene::night)) {
@@ -553,6 +554,8 @@ int WINAPI wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ PWSTR comm
             host.initialize(executable_directory() / L"assets", verifying || measuring);
             if (options.scaling) {
                 verify_scaling(host, directory);
+            } else if (options.blur_verification) {
+                verify_blur(host, directory);
             } else if (verifying) {
                 verify(host, directory, log, options.verification, fixture_frames);
             } else if (measuring) {

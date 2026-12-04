@@ -176,7 +176,7 @@ void Gui::draw_hotkey(ImVec2 position, bool outline) const {
     draw.AddText({position.x + key_width + gap, y}, theme_.ink(theme_.p.secondary), action);
 }
 
-void Gui::draw_chrome(ImVec2 min, ImVec2 max, ImTextureID blurred_scene, bool effects) const {
+void Gui::draw_chrome(ImVec2 min, ImVec2 max, BlurImage blur, bool effects) const {
     auto& draw = *ImGui::GetBackgroundDrawList();
     const auto& t = theme_;
     const float radius = t.px(t.m.radius);
@@ -191,11 +191,9 @@ void Gui::draw_chrome(ImVec2 min, ImVec2 max, ImTextureID blurred_scene, bool ef
                          t.ink(shadow), radius + r, t.px(2.8f));
         }
     }
-    if (blurred_scene != ImTextureID_Invalid) {
+    if (blur.texture != ImTextureID_Invalid) {
         const float crossfade = std::clamp(settings_.blur / 17.0f, 0.0f, 1.0f);
-        const ImVec2 uv0{min.x / display_size_.x, min.y / display_size_.y};
-        const ImVec2 uv1{max.x / display_size_.x, max.y / display_size_.y};
-        draw.AddImageRounded(blurred_scene, min, max, uv0, uv1, t.ink({1, 1, 1, crossfade}), radius);
+        draw.AddImageRounded(blur.texture, min, max, blur.uv_min, blur.uv_max, t.ink({1, 1, 1, crossfade}), radius);
     }
 
     const float material = settings_.opacity * 0.01f;
@@ -248,16 +246,22 @@ void Gui::draw_chrome(ImVec2 min, ImVec2 max, ImTextureID blurred_scene, bool ef
 }
 
 void Gui::draw(ImTextureID blurred_scene, bool effects, InputValidity input) {
+    const auto panel = prepare_panel(input);
+    BlurImage blur;
+    if (blurred_scene != ImTextureID_Invalid && panel.size.x > 0) {
+        const auto min = panel.position;
+        const auto max = min + panel.size;
+        blur = {blurred_scene, {min.x / display_size_.x, min.y / display_size_.y},
+                              {max.x / display_size_.x, max.y / display_size_.y}};
+    }
+    draw_prepared(panel, blur, effects, input);
+}
+
+PanelGeometry Gui::prepare_panel(InputValidity input) {
     const auto& t = theme_;
     const float fade = visibility_.value();
     panel_ = {};
-    if (layout_scale_ == 0.0f) return;
-    if (fade < 0.002f) {
-        t.push_text(TextRole::key);
-        draw_hotkey({t.px(25), display_size_.y - t.px(44)}, true);
-        ImGui::PopFont();
-        return;
-    }
+    if (layout_scale_ == 0.0f || fade < 0.002f) return {};
     const float margin = t.px(t.m.margin);
     const ImVec2 room(std::max(1.0f, display_size_.x - margin * 2.0f),
                       std::max(1.0f, display_size_.y - margin * 2.0f));
@@ -275,8 +279,22 @@ void Gui::draw(ImTextureID blurred_scene, bool effects, InputValidity input) {
         std::floor(margin + settings_.position_y * travel.y)};
     const ImVec2 pos{fixed.x, fixed.y + std::min(t.px(5) * (1.0f - fade), display_size_.y - margin - fixed.y - size.y)};
     panel_ = {pos.x, pos.y, pos.x + size.x, pos.y + size.y};
+    return {pos, size};
+}
+
+void Gui::draw_prepared(PanelGeometry panel, BlurImage blur, bool effects, InputValidity input) {
+    const auto& t = theme_;
+    if (layout_scale_ == 0.0f) return;
+    if (panel.size.x <= 0.0f) {
+        t.push_text(TextRole::key);
+        draw_hotkey({t.px(25), display_size_.y - t.px(44)}, true);
+        ImGui::PopFont();
+        return;
+    }
+    const auto [pos, size] = panel;
+    const float fade = visibility_.value();
     ImGui::PushStyleVar(ImGuiStyleVar_Alpha, fade);
-    draw_chrome(pos, pos + size, blurred_scene, effects);
+    draw_chrome(pos, pos + size, blur, effects);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
     ImGui::SetNextWindowPos(pos);
     ImGui::SetNextWindowSize(size);

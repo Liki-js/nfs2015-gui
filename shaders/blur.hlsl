@@ -16,6 +16,10 @@ float4 downsample(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Tar
     return source.SampleLevel(linear_clamp, uv, 0);
 }
 
+float4 downsample_region(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+    return source.SampleLevel(linear_clamp, uv * params.zw + params.xy, 0);
+}
+
 float4 gaussian(float2 uv) {
     // Combine neighboring taps without creating gaps as the radius changes.
     float4 value = source.SampleLevel(linear_clamp, uv, 0) * params.z;

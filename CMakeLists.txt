@@ -87,6 +87,7 @@ target_include_directories(nfs_renderer_dx11 PUBLIC src/renderer/dx11
 target_link_libraries(nfs_renderer_dx11 PRIVATE nfs_log_win32)
 nfs_shader(nfs_renderer_dx11 fullscreen vertex vs_5_0)
 nfs_shader(nfs_renderer_dx11 blur downsample ps_5_0)
+nfs_shader(nfs_renderer_dx11 blur downsample_region ps_5_0)
 nfs_shader(nfs_renderer_dx11 blur horizontal ps_5_0)
 nfs_shader(nfs_renderer_dx11 blur vertical ps_5_0)
 
@@ -98,6 +99,7 @@ target_link_libraries(nfs_frame_gui_dx11 PUBLIC nfs_renderer_dx11 PRIVATE nfs_ui
 # The standalone executable and the ASI fixture package the same Test Host objects.
 add_library(nfs_gui_host_code OBJECT
     tools/gui_host/benchmarks.cpp
+    tools/gui_host/blur_verification.cpp
     tools/gui_host/main.cpp
     tools/gui_host/renderer.cpp
     tools/gui_host/verification.cpp)

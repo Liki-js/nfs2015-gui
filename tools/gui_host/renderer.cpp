@@ -150,7 +150,7 @@ HRESULT Renderer::resize(unsigned width, unsigned height) {
         context_->ClearState();
         back_target_.Reset();
         scene_target_.Reset();
-        frame_gui_->reset_surfaces();
+        frame_gui_->target_resized();
         result = swap_chain_->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, 0);
         if (device_lost(result)) return result;
         if (SUCCEEDED(result)) {

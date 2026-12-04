@@ -293,7 +293,7 @@ void FrameSession::render(IDXGISwapChain& chain, HWND window, WindowInput& input
     const auto pixel_scale = output->framebuffer_scale();
 
     if (width_ != desc.Width || height_ != desc.Height || format_ != desc.Format) {
-        pass_->reset_surfaces();
+        pass_->target_resized();
         width_ = desc.Width;
         height_ = desc.Height;
         format_ = desc.Format;

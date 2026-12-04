@@ -1,13 +1,14 @@
 #pragma once
 
 #include "blur.hpp"
+#include "blur_region.hpp"
 
 #include <d3d11_1.h>
 
 #include <memory>
 
 namespace nfs { class Log; }
-namespace nfs::gui { class Gui; class InputValidity; }
+namespace nfs::gui { class Gui; class InputValidity; struct PanelGeometry; struct BlurImage; }
 
 namespace nfs::dx11 {
 
@@ -27,12 +28,15 @@ public:
                                         const gui::InputValidity* input = nullptr,
                                         const FrameDiagnostics* diagnostics = nullptr);
 
-    // Releases private surfaces. A resize does not require rebinding this pass.
+    // Keep an eligible local allocation while the frame size is being adjusted.
+    // No private surface holds a reference to the swap chain or its views.
+    void target_resized();
+    // Releases private surfaces when the menu closes or the target is rejected.
     void reset_surfaces();
 
 private:
-    [[nodiscard]] ID3D11ShaderResourceView* filter(ID3D11RenderTargetView& target, DXGI_FORMAT format,
-                                                 float intensity, const FrameDiagnostics* diagnostics);
+    [[nodiscard]] gui::BlurImage filter(ID3D11RenderTargetView& target, DXGI_FORMAT format, float intensity,
+                                        const gui::PanelGeometry& panel, const FrameDiagnostics* diagnostics);
 
     Log& log_;
     ComPtr<ID3D11Device> device_;
@@ -42,6 +46,7 @@ private:
     ComPtr<ID3D11Texture2D> sample_;
     ComPtr<ID3D11ShaderResourceView> sample_view_;
     D3D11_TEXTURE2D_DESC sample_desc_{};
+    BlurRegion region_;
     bool blur_failed_{};
 };
 

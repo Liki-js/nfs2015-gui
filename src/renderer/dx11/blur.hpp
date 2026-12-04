@@ -5,6 +5,13 @@
 
 namespace nfs::dx11 {
 
+inline constexpr int max_blur_pairs = 8;
+
+struct BlurDownsample {
+    unsigned width, height;
+    ShaderConstants coordinates;
+};
+
 class Blur {
 public:
     explicit Blur(ID3D11Device& device);
@@ -18,14 +25,15 @@ public:
     // Same filter on a context whose state is managed by the caller.
     [[nodiscard]] ID3D11ShaderResourceView* draw(ID3D11DeviceContext& context,
                                                ID3D11ShaderResourceView& source, float intensity,
-                                               const FrameDiagnostics* diagnostics = nullptr);
+                                               const FrameDiagnostics* diagnostics = nullptr,
+                                               const BlurDownsample* region = nullptr);
     void reset_surfaces();
 
 private:
     ID3D11Device& device_;
     FullscreenPass pass_;
     ComPtr<ID3D11DeviceContext> deferred_;
-    ComPtr<ID3D11PixelShader> resize_, horizontal_, vertical_;
+    ComPtr<ID3D11PixelShader> resize_, resize_region_, horizontal_, vertical_;
     Surface ping_, pong_;
     ShaderConstants kernel_{};
     float kernel_strength_{-1.0f};

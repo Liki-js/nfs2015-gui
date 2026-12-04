@@ -8,6 +8,17 @@
 
 namespace nfs::gui {
 
+struct PanelGeometry {
+    ImVec2 position;
+    ImVec2 size;
+};
+
+struct BlurImage {
+    ImTextureID texture{ImTextureID_Invalid};
+    ImVec2 uv_min;
+    ImVec2 uv_max;
+};
+
 // Uses the caller's current ImGui context and never owns a window or graphics device.
 class Gui {
 public:
@@ -21,6 +32,9 @@ public:
     void configure(ImVec2 display_size, float dpi_scale);
     // Starts the ImGui frame after the caller has fed input and prepared its renderer.
     void begin_frame(float seconds, bool reduced_motion);
+    // Both the scene filter and composition use the same prepared panel.
+    [[nodiscard]] PanelGeometry prepare_panel(InputValidity input);
+    void draw_prepared(PanelGeometry panel, BlurImage blur, bool effects, InputValidity input);
     void draw(ImTextureID blurred_scene = ImTextureID_Invalid, bool effects = true, InputValidity input = {});
     [[nodiscard]] bool take_close_request();
     void toggle();
@@ -48,7 +62,7 @@ private:
     [[nodiscard]] bool commit_settings(const Settings& settings);
     void configure_layout(ImVec2 display_size, float scale);
     void set_panel_position(float x, float y, InputValidity input, bool recenter = false);
-    void draw_chrome(ImVec2 min, ImVec2 max, ImTextureID blurred_scene, bool effects) const;
+    void draw_chrome(ImVec2 min, ImVec2 max, BlurImage blur, bool effects) const;
     void draw_general(Widgets& widgets, InputValidity input);
     void draw_frame_rate(Widgets& widgets, InputValidity);
     void draw_hotkey(ImVec2 position, bool outline) const;
