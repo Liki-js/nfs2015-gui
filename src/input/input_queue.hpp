@@ -39,6 +39,7 @@ class InputQueue {
 public:
     void set_open(bool open);
     void set_enabled(bool enabled) noexcept;
+    [[nodiscard]] bool set_target_available(bool available) noexcept;
     [[nodiscard]] bool close_if_current(Generation expected);
     void geometry_changed();
     [[nodiscard]] bool close_for_geometry(GeometryRevision expected, Generation menu);
@@ -72,6 +73,8 @@ private:
     std::mutex mutex_;
     std::array<Event, InputBatch::capacity> events_;
     std::size_t count_{};
+    bool authorized_{};
+    bool target_available_{true};
     std::atomic<Generation> generation_{};
     std::atomic<GeometryRevision> geometry_{};
 };

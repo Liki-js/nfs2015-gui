@@ -176,6 +176,10 @@ bool WindowInput::close_for_geometry(input::GeometryRevision observed, input::Ge
     return true;
 }
 
+void WindowInput::set_target_available(bool available) {
+    if (events_.set_target_available(available)) notify_geometry();
+}
+
 void WindowInput::notify_geometry() {
     const auto window = window_.load(std::memory_order_acquire);
     if (window) PostMessageW(window, attach_message_, geometry_message, 0);

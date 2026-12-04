@@ -53,6 +53,7 @@ Test Host в обычном запуске измеряет свою цепоч�
 - `game.input_routing` проверяет владение парами и сброс очереди с `nfs_input_routing`, без окон Win32, ImGui и DX11.
 - `game.keyboard` проверяет игровой ввод с Win32-бэкендом. DX11-бэкенда и рендерера в его линковке нет.
 - `game.lifecycle` проверяет переходы Internal ASI, поколения, дедлайны и штатный `Present` без графических библиотек. [Граф и инварианты](InternalLifecycle.md)
+- `game.graphics` использует отдельную swap chain на WARP, проверяет смену формата, штатный Present и освобождение ввода на неподдерживаемой цели.
 - `gui.dx11` и `gui.dx11-fallback` проверяют общий проход и интерфейс в Test Host. Запуск ASI в `NFS16.exe` проверяет игровую интеграцию.
 - [Architecture.cmake](../cmake/Architecture.cmake) проверяет прямые связи, link interface и отсутствие общего include-каталога `src` при конфигурации.
 - Windows CI фиксирует версии MSVC, SDK, CMake и Ninja. Он собирает Internal ASI и Test Host в Debug и Release, запускает шесть тестов без графического устройства и собирает самостоятельный ASI fixture. Проверки сверяют язык каждой команды компиляции и транзитивную линковку тестов через CMake File API. [Windows CI](../.github/workflows/windows.yml) · [VerifyCompileMode.ps1](../cmake/VerifyCompileMode.ps1) · [VerifyTestLinks.ps1](../cmake/VerifyTestLinks.ps1)

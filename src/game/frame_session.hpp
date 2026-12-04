@@ -43,6 +43,7 @@ private:
         bool modern_chain;
     };
     void init_renderer();
+    void close_output();
     void queue_save();
     void report_menu();
     static void CALLBACK save_pending(PTP_CALLBACK_INSTANCE, void* context) noexcept;
@@ -57,6 +58,7 @@ private:
     ImGuiContext* imgui_{};
     bool gui_initialized_{};
     bool backend_ready_{};
+    bool target_supported_{true};
     bool single_threaded_device_{};
     bool restore_multithread_{};
     dx11::ComPtr<ID3D11Device> device_;

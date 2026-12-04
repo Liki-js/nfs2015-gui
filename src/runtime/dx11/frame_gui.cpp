@@ -115,6 +115,7 @@ ID3D11ShaderResourceView* FrameGui::filter(ID3D11RenderTargetView& target, DXGI_
         desc.Format = typeless;
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         ComPtr<ID3D11Texture2D> sample;
+        if (diagnostics) check_hr(diagnostics->check_allocation(), "Create GPU frame sample");
         check_hr(device_->CreateTexture2D(&desc, nullptr, &sample), "Create GPU frame sample");
         if (diagnostics) diagnostics->texture_created(diagnostics->data, 4ull * info.Width * info.Height);
 
@@ -123,6 +124,7 @@ ID3D11ShaderResourceView* FrameGui::filter(ID3D11RenderTargetView& target, DXGI_
         view_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
         view_desc.Texture2D.MipLevels = 1;
         ComPtr<ID3D11ShaderResourceView> view;
+        if (diagnostics) check_hr(diagnostics->check_allocation(), "Create sRGB frame sample view");
         check_hr(device_->CreateShaderResourceView(sample.Get(), &view_desc, &view), "Create sRGB frame sample view");
         sample_ = std::move(sample);
         sample_view_ = std::move(view);

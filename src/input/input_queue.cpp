@@ -21,8 +21,20 @@ void InputQueue::set_open(bool open) {
 
 void InputQueue::set_enabled(bool enabled) noexcept {
     const std::scoped_lock lock(mutex_);
+    authorized_ = enabled;
     const auto previous = generation_.load(std::memory_order_relaxed);
-    if (InputQueue::enabled(previous) != enabled) reset_locked(previous, false, enabled);
+    const bool interactive = enabled && target_available_;
+    if (InputQueue::enabled(previous) != interactive) reset_locked(previous, false, interactive);
+}
+
+bool InputQueue::set_target_available(bool available) noexcept {
+    const std::scoped_lock lock(mutex_);
+    if (target_available_ == available) return false;
+    target_available_ = available;
+    const auto previous = generation_.load(std::memory_order_relaxed);
+    reset_locked(previous, false, authorized_ && available);
+    geometry_.fetch_add(1, std::memory_order_release);
+    return true;
 }
 
 bool InputQueue::close_if_current(Generation expected) {

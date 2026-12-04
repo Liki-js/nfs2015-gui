@@ -89,10 +89,8 @@ ID3D11ShaderResourceView* Blur::draw(ID3D11DeviceContext& context,
     const unsigned width = (desc.Width + 1) / 2, height = (desc.Height + 1) / 2;
     if (!ping_.view || width_ != width || height_ != height) {
         constexpr auto format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-        auto new_ping = make_surface(device_, width, height, format, format);
-        if (diagnostics) diagnostics->texture_created(diagnostics->data, 8ull * width * height);
-        auto new_pong = make_surface(device_, width, height, format, format);
-        if (diagnostics) diagnostics->texture_created(diagnostics->data, 8ull * width * height);
+        auto new_ping = make_surface(device_, width, height, format, format, diagnostics);
+        auto new_pong = make_surface(device_, width, height, format, format, diagnostics);
         ping_ = std::move(new_ping);
         pong_ = std::move(new_pong);
         width_ = width;

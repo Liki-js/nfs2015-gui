@@ -1,12 +1,14 @@
 #include "pass.hpp"
 
+#include "frame_diagnostics.hpp"
 #include "log.hpp"
 #include "vertex.h"
 
 namespace nfs::dx11 {
 
 Surface make_surface(ID3D11Device& device, unsigned width, unsigned height,
-                     DXGI_FORMAT texture_format, DXGI_FORMAT color_view_format) {
+                     DXGI_FORMAT texture_format, DXGI_FORMAT color_view_format,
+                     const FrameDiagnostics* diagnostics) {
     Surface result;
     D3D11_TEXTURE2D_DESC texture{};
     texture.Width = width;
@@ -16,15 +18,22 @@ Surface make_surface(ID3D11Device& device, unsigned width, unsigned height,
     texture.Format = texture_format;
     texture.SampleDesc.Count = 1;
     texture.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    if (diagnostics) check_hr(diagnostics->check_allocation(), "Create color texture");
     check_hr(device.CreateTexture2D(&texture, nullptr, &result.texture), "Create color texture");
+    if (diagnostics) {
+        const auto bytes_per_pixel = texture_format == DXGI_FORMAT_R16G16B16A16_FLOAT ? 8ull : 4ull;
+        diagnostics->texture_created(diagnostics->data, bytes_per_pixel * width * height);
+    }
     D3D11_RENDER_TARGET_VIEW_DESC target{};
     target.Format = color_view_format;
     target.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+    if (diagnostics) check_hr(diagnostics->check_allocation(), "Create surface RTV");
     check_hr(device.CreateRenderTargetView(result.texture.Get(), &target, &result.target), "Create surface RTV");
     D3D11_SHADER_RESOURCE_VIEW_DESC view{};
     view.Format = color_view_format;
     view.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
     view.Texture2D.MipLevels = 1;
+    if (diagnostics) check_hr(diagnostics->check_allocation(), "Create surface SRV");
     check_hr(device.CreateShaderResourceView(result.texture.Get(), &view, &result.view), "Create surface SRV");
     return result;
 }

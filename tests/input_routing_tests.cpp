@@ -247,6 +247,30 @@ void commit_order() {
     require(queue.close_if_current(fresh) && !queue.close_if_current(fresh), "Close did not revoke its own generation");
 }
 
+void target_availability() {
+    InputQueue queue;
+    queue.set_enabled(true);
+    queue.set_open(true);
+    const auto before = queue.generation();
+    const auto geometry = queue.geometry();
+    require(queue.set_target_available(false) && !queue.set_target_available(false),
+            "Changing target availability did not publish exactly once");
+    queue.set_open(true);
+    require(!InputQueue::open(queue.generation()) && !InputQueue::enabled(queue.generation()) &&
+            !queue.commit(before, []() noexcept {}) && queue.geometry() != geometry,
+            "An unusable render target admitted menu input or a stale publication");
+    queue.set_enabled(false);
+    require(queue.set_target_available(true) && !InputQueue::enabled(queue.generation()),
+            "Restoring graphics overrode the runtime revocation");
+    require(queue.set_target_available(false), "Could not withdraw the graphics target again");
+    queue.set_enabled(true);
+    require(!InputQueue::enabled(queue.generation()), "Authorizing the runtime overrode graphics suspension");
+    require(queue.set_target_available(true) && InputQueue::enabled(queue.generation()) &&
+            !InputQueue::open(queue.generation()), "Restoring a target reopened the old menu");
+    queue.set_open(true);
+    require(queue.commit(queue.generation(), []() noexcept {}), "The new menu could not publish an action");
+}
+
 void geometry_order() {
     InputQueue queue;
     queue.set_enabled(true);
@@ -286,6 +310,7 @@ int main() {
         queue_generations();
         concurrent_reset_after_take();
         commit_order();
+        target_availability();
         geometry_order();
         std::cout << "Input ownership, pointer packets and queue generations passed.\n";
         return 0;

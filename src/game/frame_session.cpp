@@ -215,6 +215,7 @@ void FrameSession::release_device() noexcept {
     immediate_.Reset();
     device_.Reset();
     width_ = height_ = 0;
+    target_supported_ = true;
     presentation_.reset();
     format_ = DXGI_FORMAT_UNKNOWN;
     previous_frame_ = {};
@@ -225,7 +226,7 @@ void FrameSession::release_device() noexcept {
 
 void FrameSession::render(IDXGISwapChain& chain, HWND window, WindowInput& input) {
     const auto menu = input.menu_session();
-    if (!menu && !active()) return;
+    if (!menu && !active() && target_supported_) return;
     const auto revision = input.geometry_revision();
     RECT client{};
     {
@@ -240,8 +241,20 @@ void FrameSession::render(IDXGISwapChain& chain, HWND window, WindowInput& input
     D3D11_TEXTURE2D_DESC desc{};
     buffer->GetDesc(&desc);
     if (!uses_sdr_target(desc)) {
-        throw std::runtime_error(std::format("Unsupported D3D11 back buffer format={} samples={}",
-            static_cast<unsigned>(desc.Format), desc.SampleDesc.Count));
+        if (target_supported_) {
+            target_supported_ = false;
+            input.set_target_available(false);
+            close_output();
+            log_.warn(std::format("GUI paused on unsupported D3D11 back buffer format={} samples={}",
+                static_cast<unsigned>(desc.Format), desc.SampleDesc.Count));
+        }
+        return;
+    }
+    if (!target_supported_) {
+        target_supported_ = true;
+        input.set_target_available(true);
+        log_.info("Compatible D3D11 back buffer restored");
+        return; // A fresh shortcut and generation are required to open the GUI.
     }
 
     const gui::Extent buffer_size{static_cast<float>(desc.Width), static_cast<float>(desc.Height)};
@@ -262,12 +275,7 @@ void FrameSession::render(IDXGISwapChain& chain, HWND window, WindowInput& input
         } else if (input.open()) {
             return; // A newer menu or geometry owns the next frame.
         }
-        if (gui_.visible()) queue_save();
-        gui_.hide_immediately();
-        pass_->reset_surfaces();
-        presentation_.reset();
-        previous_frame_ = {};
-        report_menu();
+        close_output();
         return;
     }
 
@@ -346,6 +354,15 @@ void FrameSession::render(IDXGISwapChain& chain, HWND window, WindowInput& input
     if (result == dx11::FrameGuiResult::blurred) ++blurred_;
     total_ms_ += ms;
     max_ms_ = std::max(max_ms_, ms);
+}
+
+void FrameSession::close_output() {
+    if (gui_.visible()) queue_save();
+    gui_.hide_immediately();
+    pass_->reset_surfaces();
+    presentation_.reset();
+    previous_frame_ = {};
+    report_menu();
 }
 
 void FrameSession::report_menu() {

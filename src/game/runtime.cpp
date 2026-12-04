@@ -178,6 +178,7 @@ void Runtime::bind(IDXGISwapChain& chain, const DXGI_SWAP_CHAIN_DESC& desc, DWOR
         log_.warn(error.what());
         return;
     }
+    input_.set_target_available(true);
     frame_rate_source_.begin_session();
     log_.info(std::format("Present chain={} render_tid={} window_tid={} {}x{} format={} effect={} buffers={}",
         static_cast<void*>(&chain), thread, GetWindowThreadProcessId(target_->window, nullptr),

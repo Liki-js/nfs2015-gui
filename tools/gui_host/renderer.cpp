@@ -57,6 +57,7 @@ std::optional<unsigned> live_graphics_objects(ID3D11Device& device) {
             ++live;
         }
     }
+    queue->ClearStoredMessages();
     return live;
 }
 

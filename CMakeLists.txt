@@ -200,9 +200,17 @@ if(BUILD_TESTING)
     nfs_target(nfs_game_lifecycle_tests)
     target_include_directories(nfs_game_lifecycle_tests PRIVATE src/game)
     add_test(NAME game.lifecycle COMMAND nfs_game_lifecycle_tests)
+    add_executable(nfs_game_graphics_tests tests/game_graphics_tests.cpp src/game/frame_session.cpp
+        src/game/runtime.cpp ${game_input_sources})
+    nfs_windows_target(nfs_game_graphics_tests)
+    target_include_directories(nfs_game_graphics_tests PRIVATE src/game)
+    target_link_libraries(nfs_game_graphics_tests PRIVATE nfs_ui nfs_frame_rate nfs_settings_win32 nfs_log_win32
+        nfs_frame_gui_dx11 nfs_imgui_win32 nfs_imgui_dx11 nfs_input_routing d3d11 comctl32)
+    add_test(NAME game.graphics COMMAND nfs_game_graphics_tests "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts"
+        "${CMAKE_CURRENT_BINARY_DIR}/evidence/$<CONFIG>-game-graphics")
     add_test(NAME gui.dx11 COMMAND nfs_gui_host --verify "${CMAKE_CURRENT_BINARY_DIR}/evidence/$<CONFIG>")
     add_test(NAME gui.dx11-fallback COMMAND nfs_gui_host --verify "${CMAKE_CURRENT_BINARY_DIR}/evidence/$<CONFIG>-fallback" --no-blur)
-    set_tests_properties(gui.dx11 gui.dx11-fallback PROPERTIES TIMEOUT 120)
+    set_tests_properties(game.graphics gui.dx11 gui.dx11-fallback PROPERTIES TIMEOUT 120)
 endif()
 
 include(cmake/Architecture.cmake)
@@ -233,6 +241,8 @@ if(BUILD_TESTING)
     nfs_expect_links(nfs_game_input_tests PRIVATE nfs_ui nfs_imgui_win32 nfs_input_routing nfs_log_win32 comctl32)
     nfs_expect_links(nfs_input_routing_tests PRIVATE nfs_input_routing)
     nfs_expect_links(nfs_game_lifecycle_tests)
+    nfs_expect_links(nfs_game_graphics_tests PRIVATE nfs_ui nfs_frame_rate nfs_settings_win32 nfs_log_win32
+        nfs_frame_gui_dx11 nfs_imgui_win32 nfs_imgui_dx11 nfs_input_routing d3d11 comctl32)
 endif()
 nfs_check_targets("${CMAKE_CURRENT_SOURCE_DIR}/src")
 

@@ -11,6 +11,8 @@ namespace nfs::dx11 {
 using Microsoft::WRL::ComPtr;
 using ShaderConstants = std::array<float, 20>;
 
+struct FrameDiagnostics;
+
 struct Surface {
     ComPtr<ID3D11Texture2D> texture;
     ComPtr<ID3D11RenderTargetView> target;
@@ -18,7 +20,8 @@ struct Surface {
 };
 
 Surface make_surface(ID3D11Device& device, unsigned width, unsigned height,
-                     DXGI_FORMAT texture_format, DXGI_FORMAT color_view_format);
+                     DXGI_FORMAT texture_format, DXGI_FORMAT color_view_format,
+                     const FrameDiagnostics* diagnostics = nullptr);
 
 class FullscreenPass {
 public:

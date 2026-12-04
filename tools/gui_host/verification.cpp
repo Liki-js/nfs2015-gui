@@ -359,6 +359,58 @@ void exercise_blur(Host& host, Driver& driver, const std::filesystem::path& evid
     driver.frames(2);
 }
 
+void exercise_blur_allocation_failures(Host& host, Driver& driver, std::ostream& report) {
+    const auto settings = host.ui().settings();
+    auto material = settings;
+    material.blur = 0.0f;
+    require(host.ui().apply_settings(material), "Could not set the reference material");
+    const auto width = host.renderer().width();
+    const auto height = host.renderer().height();
+    host.set_client_size(width + 1, height);
+    driver.frames(3, false);
+    require(host.renderer().debug_issues() == 0, "D3D11 diagnostics before the allocation checks");
+    const auto live = live_graphics_objects(host.renderer().device());
+
+    struct Fault {
+        unsigned fail_at{};
+        unsigned attempts{};
+    } fault;
+    const dx11::FrameDiagnostics diagnostics{
+        &fault,
+        [](void*, dx11::FrameStage, bool, std::uint64_t) noexcept {},
+        [](void*, std::uint64_t) noexcept {},
+        [](void* data) noexcept -> long {
+            auto& current = *static_cast<Fault*>(data);
+            return ++current.attempts == current.fail_at ? E_OUTOFMEMORY : S_OK;
+        }};
+
+    require(settings.blur > 0.0f && host.ui().apply_settings(settings), "Could not restore the reference blur");
+    // Sample texture/SRV and texture/RTV/SRV for each of the two FP16 surfaces.
+    for (unsigned failure = 1; failure <= 8; ++failure) {
+        host.set_client_size(width + failure * 2, height);
+        fault = {failure, 0};
+        host.frame(scene_time, step, false, &diagnostics);
+        require(fault.attempts == failure && host.ui().visible() && host.frame_statistics().fullscreen_passes == 1 &&
+                host.frame_statistics().frame_copies == 0 && host.frame_statistics().gui_draws > 0,
+                "A failed allocation did not keep the material and controls visible");
+        fault = {};
+        host.frame(scene_time, step, false, &diagnostics);
+        require(fault.attempts == 0 && host.frame_statistics().frame_copies == 0,
+                "An unchanged frame retried a known failed blur allocation");
+        require(host.renderer().debug_issues() == 0, "The allocation fallback left a D3D11 hazard");
+        require(live_graphics_objects(host.renderer().device()) == live,
+                "The failed allocation retained externally referenced D3D11 objects");
+    }
+
+    host.set_client_size(width, height);
+    fault = {};
+    host.frame(scene_time, step, false, &diagnostics);
+    require(fault.attempts == 8 && host.frame_statistics().frame_copies == 1,
+            "The compatible resize failed to restore the blur path");
+    report << "PASS All eight forced blur resource allocation failures retained the material, released partial "
+              "resources and avoided per-frame retries. Resize restored the blur.\n";
+}
+
 void exercise_widgets(Host& host, Driver& driver, const std::filesystem::path& evidence, std::ostream& report) {
     using namespace std::string_view_literals;
     auto& ui = host.ui();
@@ -1212,6 +1264,7 @@ void verify(Host& host, const std::filesystem::path& evidence, Log& log, Verific
     }
     exercise_slider_geometry(host, driver, evidence, report);
     exercise_blur(host, driver, evidence, report);
+    exercise_blur_allocation_failures(host, driver, report);
     exercise_widgets(host, driver, evidence, report);
     exercise_theme(host, driver, evidence, report);
     exercise_input_and_layout(host, driver, evidence, report);

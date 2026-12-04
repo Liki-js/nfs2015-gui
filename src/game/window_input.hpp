@@ -24,6 +24,7 @@ public:
     void discard_bootstrap(HWND window, BindingId binding);
     bool authorize(HWND window, WindowOperation operation);
     void revoke() noexcept { events_.set_enabled(false); }
+    void set_target_available(bool available);
     [[nodiscard]] input::Generation menu_session() const {
         const auto generation = events_.generation();
         return input::InputQueue::open(generation) ? generation : 0;
