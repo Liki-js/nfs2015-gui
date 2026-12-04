@@ -61,7 +61,7 @@ struct LaunchOptions {
     TestScene scene{TestScene::night};
     unsigned benchmark_frames{}, recovery_seconds{};
     unsigned benchmark_width{1280}, benchmark_height{800};
-    bool reset_settings{}, capture_closed{}, scaling{};
+    bool reset_settings{}, capture_closed{}, scaling{}, pass_timings{};
 };
 
 unsigned measurement_count(std::wstring_view value, unsigned minimum, unsigned maximum, const char* option) {
@@ -114,12 +114,13 @@ LaunchOptions arguments() {
             }
             options.verification.soak_seconds = parsed;
         }
-        else if ((arg == L"--benchmark" || arg == L"--recovery-soak") && index + 2 < count) {
+        else if ((arg == L"--benchmark" || arg == L"--benchmark-passes" || arg == L"--recovery-soak") && index + 2 < count) {
             if (!options.measurement.empty()) throw std::runtime_error("Run one measurement at a time");
             options.measurement = args.get()[++index];
             const std::wstring_view quantity(args.get()[++index]);
             if (options.measurement.empty()) throw std::runtime_error("Provide a measurement output directory");
-            if (arg == L"--benchmark") {
+            if (arg != L"--recovery-soak") {
+                options.pass_timings = arg == L"--benchmark-passes";
                 options.benchmark_frames = measurement_count(quantity, 1, 3000, "--benchmark");
                 if (index + 2 < count && !std::wstring_view(args.get()[index + 1]).starts_with(L"--")) {
                     options.benchmark_width = measurement_count(args.get()[++index], 435, 8192, "--benchmark width");
@@ -135,7 +136,8 @@ LaunchOptions arguments() {
         else throw std::runtime_error("Use --warp, --no-blur, --contrast, --reset-settings, --verify <directory> "
                                       "[--record] [--soak <seconds>], --verify-scaling <directory>, "
                                       "--capframex <directory> <closed|material|blur>, "
-                                      "--benchmark <directory> <frames> [width height] or --recovery-soak <directory> <seconds>");
+                                      "--benchmark [or --benchmark-passes] <directory> <frames> [width height] "
+                                      "or --recovery-soak <directory> <seconds>");
     }
     if (!options.evidence.empty() && !options.capture_log.empty()) {
         throw std::runtime_error("--capframex and --verify are separate runs");
@@ -176,9 +178,15 @@ void measure(Host& host, const LaunchOptions& options, const std::filesystem::pa
         }
         std::ofstream samples(output / "frames.csv", std::ios::trunc);
         if (!samples) throw std::runtime_error("Could not open benchmark samples");
-        benchmark(host, report, options.benchmark_frames, &samples);
+        std::ofstream passes;
+        if (options.pass_timings) {
+            passes.open(output / "passes.csv", std::ios::trunc);
+            if (!passes) throw std::runtime_error("Could not open pass samples");
+        }
+        benchmark(host, report, options.benchmark_frames, &samples, options.pass_timings ? &passes : nullptr);
         samples.flush();
         if (!samples) throw std::runtime_error("Could not write benchmark samples");
+        if (options.pass_timings && !passes.flush()) throw std::runtime_error("Could not write pass samples");
     } else {
         soak(host, options.recovery_seconds, report, std::clamp(options.recovery_seconds / 20, 1u, 30u));
     }
@@ -304,7 +312,7 @@ void Host::recover_loss(HRESULT result) {
     recreate_graphics();
 }
 
-void Host::frame(float scene_time, float fixed_seconds, bool effects) {
+void Host::frame(float scene_time, float fixed_seconds, bool effects, const dx11::FrameDiagnostics* diagnostics) {
     if (minimized_) return;
     if (queued_width_ != 0 && queued_height_ != 0) {
         auto result = renderer_->resize(queued_width_, queued_height_);
@@ -326,7 +334,7 @@ void Host::frame(float scene_time, float fixed_seconds, bool effects) {
     gui_.configure_adaptive(geometry);
     gui_.begin_frame(io.DeltaTime, reduced_motion_);
     renderer_->draw_scene(scene_time, scene_);
-    const auto rendered = renderer_->draw_gui(gui_, effects);
+    const auto rendered = renderer_->draw_gui(gui_, effects, diagnostics);
     if (gui_.take_close_request()) input_.close(window_);
     if (verification_) {
         const bool blur = rendered == dx11::FrameGuiResult::blurred;

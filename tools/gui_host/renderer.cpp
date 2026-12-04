@@ -174,8 +174,8 @@ void Renderer::draw_scene(float measured_time, TestScene scene) {
                 {width / height, measured_time, 1.0f / width, 1.0f / height, scene == TestScene::contrast ? 1.0f : 0.0f});
 }
 
-dx11::FrameGuiResult Renderer::draw_gui(gui::Gui& gui, bool effects) {
-    return frame_gui_->render(*back_target_.Get(), gui, effects);
+dx11::FrameGuiResult Renderer::draw_gui(gui::Gui& gui, bool effects, const dx11::FrameDiagnostics* diagnostics) {
+    return frame_gui_->render(*back_target_.Get(), gui, effects, nullptr, diagnostics);
 }
 
 HRESULT Renderer::present(bool test_only) {

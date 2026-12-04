@@ -59,7 +59,7 @@ FrameGui::FrameGui(ID3D11DeviceContext& immediate, Log& log, bool enable_blur) :
 }
 
 FrameGuiResult FrameGui::render(ID3D11RenderTargetView& target, gui::Gui& gui, bool effects,
-                                const gui::InputValidity* input) {
+                                const gui::InputValidity* input, const FrameDiagnostics* diagnostics) {
     D3D11_RENDER_TARGET_VIEW_DESC output{};
     target.GetDesc(&output);
     ComPtr<ID3D11Device> target_device;
@@ -76,7 +76,7 @@ FrameGuiResult FrameGui::render(ID3D11RenderTargetView& target, gui::Gui& gui, b
     ID3D11ShaderResourceView* filtered = nullptr;
     if (blur_ && !blur_failed_ && gui.needs_blur() && std::isfinite(gui.settings().blur)) {
         try {
-            filtered = filter(target, output.Format, gui.settings().blur);
+            filtered = filter(target, output.Format, gui.settings().blur, diagnostics);
         } catch (const HResultError& error) {
             reset_surfaces();
             blur_failed_ = true;
@@ -84,16 +84,19 @@ FrameGuiResult FrameGui::render(ID3D11RenderTargetView& target, gui::Gui& gui, b
         }
     }
 
+    if (diagnostics) diagnostics->mark(diagnostics->data, FrameStage::composite, true, 0);
     gui.draw(filtered ? reinterpret_cast<ImTextureID>(filtered) : ImTextureID_Invalid, effects,
              input ? *input : gui::InputValidity{});
     ImGui::Render();
     auto* output_view = &target;
     context_->OMSetRenderTargets(1, &output_view, nullptr);
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+    if (diagnostics) diagnostics->mark(diagnostics->data, FrameStage::composite, false, 0);
     return filtered ? FrameGuiResult::blurred : FrameGuiResult::drawn;
 }
 
-ID3D11ShaderResourceView* FrameGui::filter(ID3D11RenderTargetView& target, DXGI_FORMAT format, float intensity) {
+ID3D11ShaderResourceView* FrameGui::filter(ID3D11RenderTargetView& target, DXGI_FORMAT format, float intensity,
+                                        const FrameDiagnostics* diagnostics) {
     ComPtr<ID3D11Resource> resource;
     target.GetResource(&resource);
     ComPtr<ID3D11Texture2D> frame;
@@ -113,6 +116,7 @@ ID3D11ShaderResourceView* FrameGui::filter(ID3D11RenderTargetView& target, DXGI_
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         ComPtr<ID3D11Texture2D> sample;
         check_hr(device_->CreateTexture2D(&desc, nullptr, &sample), "Create GPU frame sample");
+        if (diagnostics) diagnostics->texture_created(diagnostics->data, 4ull * info.Width * info.Height);
 
         D3D11_SHADER_RESOURCE_VIEW_DESC view_desc{};
         view_desc.Format = rgba ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
@@ -125,8 +129,10 @@ ID3D11ShaderResourceView* FrameGui::filter(ID3D11RenderTargetView& target, DXGI_
         sample_desc_ = desc;
     }
 
+    if (diagnostics) diagnostics->mark(diagnostics->data, FrameStage::copy, true, 1ull * info.Width * info.Height);
     context_->CopySubresourceRegion(sample_.Get(), 0, 0, 0, 0, frame.Get(), 0, nullptr);
-    return blur_->draw(*context_.Get(), *sample_view_.Get(), intensity);
+    if (diagnostics) diagnostics->mark(diagnostics->data, FrameStage::copy, false, 0);
+    return blur_->draw(*context_.Get(), *sample_view_.Get(), intensity, diagnostics);
 }
 
 void FrameGui::reset_surfaces() {

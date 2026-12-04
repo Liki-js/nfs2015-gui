@@ -1,6 +1,7 @@
 #pragma once
 
 #include "pass.hpp"
+#include "frame_diagnostics.hpp"
 
 namespace nfs::dx11 {
 
@@ -16,7 +17,8 @@ public:
                                                  ID3D11ShaderResourceView& source, float intensity);
     // Same filter on a context whose state is managed by the caller.
     [[nodiscard]] ID3D11ShaderResourceView* draw(ID3D11DeviceContext& context,
-                                               ID3D11ShaderResourceView& source, float intensity);
+                                               ID3D11ShaderResourceView& source, float intensity,
+                                               const FrameDiagnostics* diagnostics = nullptr);
     void reset_surfaces();
 
 private:

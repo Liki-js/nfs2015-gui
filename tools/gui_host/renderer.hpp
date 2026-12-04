@@ -36,7 +36,8 @@ public:
 
     HRESULT resize(unsigned width, unsigned height);
     void draw_scene(float measured_time, TestScene scene);
-    [[nodiscard]] dx11::FrameGuiResult draw_gui(gui::Gui& gui, bool effects);
+    [[nodiscard]] dx11::FrameGuiResult draw_gui(gui::Gui& gui, bool effects,
+                                               const dx11::FrameDiagnostics* diagnostics = nullptr);
     HRESULT present(bool test_only = false);
     [[nodiscard]] Pixels capture() const;
     [[nodiscard]] bool verify_context_restore(gui::Gui& gui);

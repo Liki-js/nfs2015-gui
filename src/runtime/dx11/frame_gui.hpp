@@ -24,14 +24,15 @@ public:
     // The caller owns the single-sample SDR UNORM target and swap chain. The target
     // is borrowed for this call. The pass ends the ImGui frame and restores D3D11 state.
     [[nodiscard]] FrameGuiResult render(ID3D11RenderTargetView& target, gui::Gui& gui, bool effects,
-                                        const gui::InputValidity* input = nullptr);
+                                        const gui::InputValidity* input = nullptr,
+                                        const FrameDiagnostics* diagnostics = nullptr);
 
     // Releases private surfaces. A resize does not require rebinding this pass.
     void reset_surfaces();
 
 private:
     [[nodiscard]] ID3D11ShaderResourceView* filter(ID3D11RenderTargetView& target, DXGI_FORMAT format,
-                                                 float intensity);
+                                                 float intensity, const FrameDiagnostics* diagnostics);
 
     Log& log_;
     ComPtr<ID3D11Device> device_;

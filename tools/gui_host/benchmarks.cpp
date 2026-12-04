@@ -11,6 +11,7 @@
 #include <format>
 #include <numeric>
 #include <optional>
+#include <span>
 #include <stdexcept>
 
 namespace nfs::host {
@@ -67,11 +68,55 @@ struct Distribution {
     double mean{}, median{}, p95{}, p99{};
 };
 
+constexpr auto stage_count = static_cast<std::size_t>(dx11::FrameStage::count);
+constexpr std::array stage_names{"copy", "downsample", "horizontal", "vertical", "composite"};
+static_assert(stage_names.size() == stage_count);
+
+struct PassMeasurement {
+    Clock::time_point started;
+    double cpu_ms{};
+    std::optional<double> gpu_ms;
+    std::uint64_t pixels{};
+    bool ran{};
+};
+
 struct FrameMeasurement {
     double cpu_ms{};
     std::optional<double> gpu_ms;
     const char* gpu_status{};
     FrameStatistics stats;
+    std::array<PassMeasurement, stage_count> passes;
+    std::uint64_t textures{}, texture_bytes{};
+};
+
+using PassQueries = std::array<std::array<dx11::ComPtr<ID3D11Query>, 2>, stage_count>;
+
+struct PassCapture {
+    ID3D11DeviceContext& context;
+    FrameMeasurement& frame;
+    const PassQueries& queries;
+    bool timed;
+
+    [[nodiscard]] dx11::FrameDiagnostics observer() noexcept {
+        return {this, [](void* data, dx11::FrameStage stage, bool begin, std::uint64_t pixels) noexcept {
+            auto& capture = *static_cast<PassCapture*>(data);
+            const auto idx = static_cast<std::size_t>(stage);
+            auto& pass = capture.frame.passes[idx];
+            if (begin) {
+                pass.ran = true;
+                pass.pixels = pixels;
+                if (capture.timed) capture.context.End(capture.queries[idx][0].Get());
+                pass.started = Clock::now();
+            } else {
+                pass.cpu_ms = std::chrono::duration<double, std::milli>(Clock::now() - pass.started).count();
+                if (capture.timed) capture.context.End(capture.queries[idx][1].Get());
+            }
+        }, [](void* data, std::uint64_t bytes) noexcept {
+            auto& frame = static_cast<PassCapture*>(data)->frame;
+            ++frame.textures;
+            frame.texture_bytes += bytes;
+        }};
+    }
 };
 
 Distribution distribution(std::vector<double> data) {
@@ -112,7 +157,7 @@ void click_known(Host& host, const char* label) {
 
 } // namespace
 
-void benchmark(Host& host, std::ostream& output, unsigned count, std::ostream* samples) {
+void benchmark(Host& host, std::ostream& output, unsigned count, std::ostream* samples, std::ostream* passes) {
     constexpr unsigned batch_size = 48;
     struct Profile {
         const char* label;
@@ -130,7 +175,8 @@ void benchmark(Host& host, std::ostream& output, unsigned count, std::ostream* s
         {"color picker", true, 60, true, false, "Edit test color"},
         {"combo popup", true, 60, true, false, "Test combo box"},
         {"reversing transitions", true, 60, true, false, nullptr, true},
-        {"scale 1.50x", true, 60, true, false, nullptr, false, 1.5f}
+        {"scale 1.50x", true, 60, true, false, nullptr, false, 1.5f},
+        {"scale 1.50x max blur", true, 100, true, false, nullptr, false, 1.5f}
     };
     auto& context = host.renderer().context();
     const auto create_query = [&host](D3D11_QUERY type) {
@@ -142,14 +188,28 @@ void benchmark(Host& host, std::ostream& output, unsigned count, std::ostream* s
     auto disjoint = create_query(D3D11_QUERY_TIMESTAMP_DISJOINT);
     std::array<dx11::ComPtr<ID3D11Query>, batch_size * 2> times;
     for (auto& timer : times) timer = create_query(D3D11_QUERY_TIMESTAMP);
-    const bool timestamps = disjoint && std::ranges::all_of(times, [](const auto& time) { return time.Get() != nullptr; });
+    bool timestamps = disjoint && std::ranges::all_of(times, [](const auto& time) { return time.Get() != nullptr; });
+    std::array<PassQueries, batch_size> pass_times;
+    if (passes && timestamps) {
+        for (auto& frame : pass_times) {
+            for (auto& pass : frame) {
+                for (auto& timer : pass) {
+                    timer = create_query(D3D11_QUERY_TIMESTAMP);
+                    timestamps = timestamps && timer.Get() != nullptr;
+                }
+            }
+        }
+    }
     const char* timer_label = host.renderer().software() ? "WARP" : "GPU";
     output << std::format("\n{}x{}, {} frames per profile, no Present; mean / p50 / p95 / p99 in ms\n",
                           host.renderer().width(), host.renderer().height(), count);
     if (samples) *samples << "profile,frame,cpu_ms,gpu_ms,gpu_status,fullscreen_passes,copies,gui_draws\n";
+    if (passes) *passes << "profile,frame,stage,cpu_ms,gpu_ms,gpu_status,pixels,new_textures,new_texture_bytes\n";
     bool complete = true;
     bool read_timestamps = timestamps;
-    for (const auto& profile : profiles) {
+    // Keep the existing nine profiles in the quick verification.
+    const auto selected = std::span(profiles).first(std::size(profiles) - (samples ? 0u : 1u));
+    for (const auto& profile : selected) {
         auto& ui = host.ui();
         ui.cancel_input();
         ui.set_visible(profile.visible);
@@ -170,8 +230,11 @@ void benchmark(Host& host, std::ostream& output, unsigned count, std::ostream* s
                 auto& measurement = measured[frame];
                 if (profile.transitions && frame % 6 == 0) ui.toggle();
                 if (read_timestamps) context.End(times[index * 2].Get());
+                PassCapture capture{context, measurement, pass_times[index], read_timestamps};
+                const auto observer = capture.observer();
                 const auto start = Clock::now();
-                host.frame(scene_time + static_cast<float>(frame) * step, step, profile.effects);
+                host.frame(scene_time + static_cast<float>(frame) * step, step, profile.effects,
+                           passes ? &observer : nullptr);
                 measurement.cpu_ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
                 if (read_timestamps) context.End(times[index * 2 + 1].Get());
                 measurement.stats = host.frame_statistics();
@@ -203,6 +266,23 @@ void benchmark(Host& host, std::ostream& output, unsigned count, std::ostream* s
                     } else {
                         measurement.gpu_ms = static_cast<double>(end - begin) * 1000.0 /
                                              static_cast<double>(timing.Frequency);
+                        if (passes) {
+                            for (std::size_t k = 0; k < stage_count; ++k) {
+                                auto& pass = measurement.passes[k];
+                                if (!pass.ran) continue;
+                                UINT64 from{}, to{};
+                                if (!result(context, *pass_times[index][k][0].Get(), from, deadline) ||
+                                    !result(context, *pass_times[index][k][1].Get(), to, deadline) ||
+                                    from < begin || to > end || to < from) {
+                                    gpu_status = "pass_timestamp_read_failed";
+                                    read_timestamps = false;
+                                    measurement.gpu_ms.reset();
+                                    break;
+                                }
+                                pass.gpu_ms = static_cast<double>(to - from) * 1000.0 /
+                                              static_cast<double>(timing.Frequency);
+                            }
+                        }
                     }
                 }
                 measurement.gpu_status = gpu_status.data();
@@ -231,6 +311,15 @@ void benchmark(Host& host, std::ostream& output, unsigned count, std::ostream* s
                 *samples << std::format("\"{}\",{},{:.6f},{},{},{},{},{}\n", profile.label, index, measurement.cpu_ms,
                     measurement.gpu_ms ? std::format("{:.6f}", *measurement.gpu_ms) : "",
                     measurement.gpu_status, stats.fullscreen_passes, stats.frame_copies, stats.gui_draws);
+            }
+            if (passes) {
+                for (std::size_t k = 0; k < stage_count; ++k) {
+                    const auto& pass = measurement.passes[k];
+                    if (!pass.ran) continue;
+                    *passes << std::format("\"{}\",{},{},{:.6f},{},{},{},{},{}\n", profile.label, index,
+                        stage_names[k], pass.cpu_ms, pass.gpu_ms ? std::format("{:.6f}", *pass.gpu_ms) : "",
+                        measurement.gpu_status, pass.pixels, measurement.textures, measurement.texture_bytes);
+                }
             }
         }
         const bool profile_complete = gpu.size() == count;

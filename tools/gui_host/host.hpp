@@ -38,7 +38,8 @@ public:
 
     void initialize(const std::filesystem::path& assets, bool verification);
     void run(int show_command);
-    void frame(float scene_time, float fixed_seconds = 0, bool effects = true);
+    void frame(float scene_time, float fixed_seconds = 0, bool effects = true,
+               const dx11::FrameDiagnostics* diagnostics = nullptr);
     void set_client_size(unsigned width, unsigned height);
     void recreate_graphics(bool recreate_context = false);
     void toggle_display_mode();
@@ -84,7 +85,8 @@ private:
 void verify(Host& host, const std::filesystem::path& evidence, Log& log, VerificationOptions options,
             FrameRateFixture& frame_rate_source);
 void verify_scaling(Host& host, const std::filesystem::path& evidence);
-void benchmark(Host& host, std::ostream& output, unsigned frames = 48, std::ostream* samples = nullptr);
+void benchmark(Host& host, std::ostream& output, unsigned frames = 48, std::ostream* samples = nullptr,
+               std::ostream* passes = nullptr);
 void soak(Host& host, unsigned seconds, std::ostream& output, unsigned recovery_interval = 0);
 
 } // namespace nfs::host

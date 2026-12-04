@@ -60,7 +60,8 @@ ID3D11ShaderResourceView* Blur::render(ID3D11DeviceContext& immediate,
 }
 
 ID3D11ShaderResourceView* Blur::draw(ID3D11DeviceContext& context,
-                                   ID3D11ShaderResourceView& source, float intensity) {
+                                   ID3D11ShaderResourceView& source, float intensity,
+                                   const FrameDiagnostics* diagnostics) {
     if (!std::isfinite(intensity) || intensity <= 0.0f) return nullptr;
     if (&source == ping_.view.Get() || &source == pong_.view.Get()) return nullptr;
 
@@ -87,7 +88,9 @@ ID3D11ShaderResourceView* Blur::draw(ID3D11DeviceContext& context,
     if (!ping_.view || width_ != width || height_ != height) {
         constexpr auto format = DXGI_FORMAT_R16G16B16A16_FLOAT;
         auto new_ping = make_surface(device_, width, height, format, format);
+        if (diagnostics) diagnostics->texture_created(diagnostics->data, 8ull * width * height);
         auto new_pong = make_surface(device_, width, height, format, format);
+        if (diagnostics) diagnostics->texture_created(diagnostics->data, 8ull * width * height);
         ping_ = std::move(new_ping);
         pong_ = std::move(new_pong);
         width_ = width;
@@ -101,11 +104,17 @@ ID3D11ShaderResourceView* Blur::draw(ID3D11DeviceContext& context,
     }
     auto parameters = kernel_;
     parameters[0] = 1.0f / static_cast<float>(width);
-    pass_.draw(context, *resize_.Get(), *ping_.target.Get(), width, height, &source);
-    pass_.draw(context, *horizontal_.Get(), *pong_.target.Get(), width, height, ping_.view.Get(), parameters);
+    const auto draw_pass = [&](FrameStage stage, ID3D11PixelShader& shader, Surface& target,
+                               ID3D11ShaderResourceView* input, const ShaderConstants& constants) {
+        if (diagnostics) diagnostics->mark(diagnostics->data, stage, true, 1ull * width * height);
+        pass_.draw(context, shader, *target.target.Get(), width, height, input, constants);
+        if (diagnostics) diagnostics->mark(diagnostics->data, stage, false, 0);
+    };
+    draw_pass(FrameStage::downsample, *resize_.Get(), ping_, &source, {});
+    draw_pass(FrameStage::horizontal, *horizontal_.Get(), pong_, ping_.view.Get(), parameters);
     parameters[0] = 0;
     parameters[1] = 1.0f / static_cast<float>(height);
-    pass_.draw(context, *vertical_.Get(), *ping_.target.Get(), width, height, pong_.view.Get(), parameters);
+    draw_pass(FrameStage::vertical, *vertical_.Get(), ping_, pong_.view.Get(), parameters);
     return ping_.view.Get();
 }
 
